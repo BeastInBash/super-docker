@@ -1,0 +1,486 @@
+//! Rendering: every screen of the wizard.
+
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Row, Table,
+    TableState, Wrap,
+};
+
+use crate::app::{App, Mode, Screen};
+use crate::docker;
+use crate::services::{CUSTOM_TAG, Field, FieldKind};
+
+const ACCENT: Color = Color::Rgb(36, 150, 237); // Docker blue
+const ACCENT2: Color = Color::Rgb(180, 140, 255);
+const OK: Color = Color::Rgb(80, 200, 120);
+const WARN: Color = Color::Rgb(240, 180, 60);
+const ERR: Color = Color::Rgb(240, 85, 85);
+const FG: Color = Color::Rgb(222, 225, 232);
+const DIM: Color = Color::Rgb(115, 122, 140);
+const BORDER: Color = Color::Rgb(62, 68, 85);
+const SEL_BG: Color = Color::Rgb(38, 46, 64);
+
+pub fn draw(f: &mut Frame, app: &App) {
+    let [header, body, footer] =
+        Layout::vertical([Constraint::Length(2), Constraint::Min(5), Constraint::Length(1)]).areas(f.area());
+    draw_header(f, header, app);
+    let body = body.inner(Margin { horizontal: 1, vertical: 0 });
+    match app.screen {
+        Screen::Services => draw_services(f, body, app),
+        Screen::Question => draw_question(f, body, app),
+        Screen::Review => draw_review(f, body, app),
+    }
+    draw_footer(f, footer, app);
+    if app.quit_prompt {
+        draw_quit(f);
+    }
+}
+
+fn panel<'a>(title: impl Into<String>, color: Color) -> Block<'a> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(BORDER))
+        .title(Span::styled(title.into(), Style::new().fg(color).bold()))
+}
+
+fn mask(s: &str) -> String {
+    "•".repeat(s.chars().count().clamp(6, 12))
+}
+
+fn shown_value(field: &Field, v: &str, reveal: bool) -> String {
+    if v.is_empty() {
+        "—".into()
+    } else if field.is_secret() && !reveal {
+        mask(v)
+    } else {
+        v.to_string()
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+        t.push('…');
+        t
+    }
+}
+
+// ------------------------------------------------------------------ chrome
+
+fn draw_header(f: &mut Frame, area: Rect, app: &App) {
+    let block = Block::new().borders(Borders::BOTTOM).border_style(Style::new().fg(BORDER));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let title = Line::from(vec![
+        Span::styled(" ◆ ", Style::new().fg(ACCENT).bold()),
+        Span::styled("super", Style::new().fg(FG).bold()),
+        Span::styled("-docker", Style::new().fg(ACCENT).bold()),
+        Span::styled("   spin up dev services in seconds", Style::new().fg(DIM)),
+    ]);
+    f.render_widget(Paragraph::new(title), inner);
+
+    let mut status = vec![];
+    if app.dry_run {
+        status.push(Span::styled(" DRY RUN ", Style::new().fg(Color::Black).bg(WARN).bold()));
+        status.push(Span::raw("  "));
+    }
+    match &app.docker.version {
+        Some(v) => {
+            status.push(Span::styled("● ", OK));
+            status.push(Span::styled(format!("docker {v} "), DIM));
+        }
+        None => {
+            status.push(Span::styled("● ", ERR));
+            status.push(Span::styled("docker unreachable ", DIM));
+        }
+    }
+    f.render_widget(Paragraph::new(Line::from(status)).alignment(Alignment::Right), inner);
+}
+
+fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
+    let (badge, color, hints): (&str, Color, Vec<(&str, &str)>) = match app.screen {
+        Screen::Services => (
+            "SERVICES",
+            ACCENT,
+            vec![("j/k", "move"), ("gg/G", "top/bottom"), ("1-9", "jump"), ("↵/l", "select"), ("q", "quit")],
+        ),
+        Screen::Review => (
+            "REVIEW",
+            OK,
+            vec![
+                ("↵", if app.dry_run { "print command" } else { "launch" }),
+                ("j/k", "move"),
+                ("e", "edit"),
+                ("tab", "reveal secrets"),
+                ("esc", "back"),
+                ("q", "quit"),
+            ],
+        ),
+        Screen::Question => match &app.current_field().kind {
+            FieldKind::Select(_) => (
+                "SELECT",
+                ACCENT,
+                vec![("j/k", "move"), ("1-9", "pick"), ("↵/l", "choose"), ("h/esc", "back"), ("q", "quit")],
+            ),
+            FieldKind::Confirm => (
+                "CONFIRM",
+                ACCENT,
+                vec![("y/n", "answer"), ("h/l", "toggle"), ("↵", "confirm"), ("k/esc", "back"), ("q", "quit")],
+            ),
+            _ if app.mode == Mode::Insert => {
+                let mut h = vec![("↵", "next"), ("esc", "normal mode"), ("tab", "use default"), ("↑", "back"), ("^w/^u", "delete")];
+                if app.current_field().is_secret() {
+                    h.push(("^r", "reveal"));
+                }
+                ("INSERT", ACCENT, h)
+            }
+            _ => {
+                let mut h = vec![
+                    ("i/a/A", "insert"),
+                    ("h/l/w/b", "move"),
+                    ("x/dd/cc", "edit"),
+                    ("j/↵", "next"),
+                    ("k", "back"),
+                    ("q", "quit"),
+                ];
+                if app.current_field().is_secret() {
+                    h.push(("^r", "reveal"));
+                }
+                ("NORMAL", ACCENT2, h)
+            }
+        },
+    };
+    let mut spans = vec![
+        Span::styled(format!(" {badge} "), Style::new().fg(Color::Black).bg(color).bold()),
+        Span::raw("  "),
+    ];
+    for (key, desc) in hints {
+        spans.push(Span::styled(key, Style::new().fg(FG).bold()));
+        spans.push(Span::styled(format!(" {desc}   "), Style::new().fg(DIM)));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn draw_quit(f: &mut Frame) {
+    let area = centered(f.area(), 46, 6);
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ERR))
+        .title(Span::styled(" Quit ", Style::new().fg(ERR).bold()))
+        .padding(Padding::vertical(1));
+    let text = vec![
+        Line::from(Span::styled("Quit super-docker? Nothing will be started.", Style::new().fg(FG))),
+        Line::from(vec![
+            Span::styled("y", Style::new().fg(ERR).bold()),
+            Span::styled(" quit    ", Style::new().fg(DIM)),
+            Span::styled("any key", Style::new().fg(FG).bold()),
+            Span::styled(" stay", Style::new().fg(DIM)),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(text).alignment(Alignment::Center).block(block), area);
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let w = w.min(area.width);
+    let h = h.min(area.height);
+    Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
+}
+
+// ------------------------------------------------------------------ service picker
+
+fn draw_services(f: &mut Frame, area: Rect, app: &App) {
+    let [left, right] = Layout::horizontal([Constraint::Length(34), Constraint::Min(20)]).spacing(1).areas(area);
+
+    let items: Vec<ListItem> = app
+        .services
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            ListItem::new(Line::from(vec![
+                Span::styled(format!("{} ", i + 1), Style::new().fg(DIM)),
+                Span::styled("● ", Style::new().fg(s.color)),
+                Span::styled(s.name, Style::new().fg(FG).bold()),
+            ]))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(panel(" Choose a service ", ACCENT).padding(Padding::vertical(1)))
+        .highlight_style(Style::new().bg(SEL_BG))
+        .highlight_symbol(" ▌ ")
+        .repeat_highlight_symbol(false);
+    let mut state = ListState::default().with_selected(Some(app.service_cursor));
+    f.render_stateful_widget(list, left, &mut state);
+
+    let s = &app.services[app.service_cursor];
+    let kv = |k: &str, v: String| {
+        Line::from(vec![Span::styled(format!("{k:<10}"), Style::new().fg(DIM)), Span::styled(v, Style::new().fg(FG))])
+    };
+    let mut lines = vec![
+        Line::from(Span::styled(s.name, Style::new().fg(s.color).bold().add_modifier(Modifier::UNDERLINED))),
+        Line::from(Span::styled(s.tagline, Style::new().fg(DIM).italic())),
+        Line::default(),
+        kv("Image", s.image.to_string()),
+        kv("Tags", s.versions.join("  ")),
+        kv(
+            "Ports",
+            s.ports.iter().map(|p| p.container.to_string()).collect::<Vec<_>>().join(", "),
+        ),
+        kv("Storage", if s.data_dir.is_some() { "named volume (optional)".into() } else { "in-memory".into() }),
+        Line::default(),
+        Line::from(Span::styled("You'll be asked about", Style::new().fg(FG).bold())),
+    ];
+    for q in s.questions().iter().filter(|q| q.when.is_none()) {
+        lines.push(Line::from(vec![
+            Span::styled("  › ", Style::new().fg(s.color)),
+            Span::styled(q.label.clone(), Style::new().fg(FG)),
+        ]));
+    }
+    let block = panel(" Details ", ACCENT).padding(Padding::new(2, 2, 1, 0));
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), right);
+}
+
+// ------------------------------------------------------------------ questions
+
+fn draw_question(f: &mut Frame, area: Rect, app: &App) {
+    let svc = app.service();
+    let [left, right] = Layout::horizontal([Constraint::Length(36), Constraint::Min(30)]).spacing(1).areas(area);
+    let vis = app.visible();
+
+    // Step list
+    let width = left.width.saturating_sub(4) as usize;
+    let steps: Vec<Line> = vis
+        .iter()
+        .map(|&i| {
+            let fld = &app.fields[i];
+            if i == app.q_idx {
+                Line::from(vec![
+                    Span::styled("❯ ", Style::new().fg(ACCENT).bold()),
+                    Span::styled(fld.label.clone(), Style::new().fg(FG).bold()),
+                ])
+            } else if let Some(v) = app.answers.get(fld.key) {
+                let room = width.saturating_sub(fld.label.chars().count() + 3);
+                Line::from(vec![
+                    Span::styled("✔ ", Style::new().fg(OK)),
+                    Span::styled(fld.label.clone(), Style::new().fg(DIM)),
+                    Span::raw(" "),
+                    Span::styled(truncate(&shown_value(fld, v, false), room), Style::new().fg(svc.color)),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled("○ ", Style::new().fg(BORDER)),
+                    Span::styled(fld.label.clone(), Style::new().fg(DIM)),
+                ])
+            }
+        })
+        .collect();
+    let steps_block = panel(format!(" ● {} ", svc.name), svc.color).padding(Padding::new(1, 1, 1, 0));
+    f.render_widget(Paragraph::new(steps).block(steps_block), left);
+
+    // Question card
+    let pos = vis.iter().position(|&i| i == app.q_idx).unwrap_or(0);
+    let block = panel(format!(" Step {} of {} ", pos + 1, vis.len()), ACCENT);
+    let inner = block.inner(right).inner(Margin { horizontal: 2, vertical: 1 });
+    f.render_widget(block, right);
+
+    let field = app.current_field();
+    let input_h = match &field.kind {
+        FieldKind::Select(o) => (o.len() as u16 + 2).min(inner.height.saturating_sub(8).max(3)),
+        _ => 3,
+    };
+    let [prog, _, label, help, _, input, msg] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(2),
+        Constraint::Length(1),
+        Constraint::Length(input_h),
+        Constraint::Length(2),
+    ])
+    .areas(inner);
+
+    // Progress bar
+    let w = prog.width as usize;
+    let filled = if vis.is_empty() { 0 } else { w * pos / vis.len() };
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("━".repeat(filled), Style::new().fg(ACCENT)),
+            Span::styled("━".repeat(w - filled), Style::new().fg(BORDER)),
+        ])),
+        prog,
+    );
+
+    let mut title = vec![Span::styled(field.label.clone(), Style::new().fg(FG).bold())];
+    if field.optional {
+        title.push(Span::styled("  optional", Style::new().fg(DIM).italic()));
+    }
+    f.render_widget(Paragraph::new(Line::from(title)), label);
+    f.render_widget(Paragraph::new(field.help.clone()).style(Style::new().fg(DIM)).wrap(Wrap { trim: true }), help);
+
+    match &field.kind {
+        FieldKind::Select(opts) => draw_select(f, input, app, field, opts),
+        FieldKind::Confirm => draw_confirm(f, input, app),
+        _ => draw_text_input(f, input, app, field),
+    }
+
+    let message = if let Some(err) = &app.error {
+        Line::from(vec![Span::styled("✖ ", Style::new().fg(ERR).bold()), Span::styled(err.clone(), Style::new().fg(ERR))])
+    } else if field.is_text_like() && app.input.is_empty() {
+        let d = field.default_value(&app.answers);
+        if d.is_empty() {
+            Line::from(Span::styled("↵ leave empty to skip", Style::new().fg(DIM)))
+        } else {
+            Line::from(vec![
+                Span::styled("↵ ", Style::new().fg(ACCENT)),
+                Span::styled("accept default  ", Style::new().fg(DIM)),
+                Span::styled("tab ", Style::new().fg(ACCENT)),
+                Span::styled("edit default", Style::new().fg(DIM)),
+            ])
+        }
+    } else {
+        Line::default()
+    };
+    f.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), msg);
+}
+
+fn draw_text_input(f: &mut Frame, area: Rect, app: &App, field: &Field) {
+    let border = if app.mode == Mode::Insert { ACCENT } else { ACCENT2 };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(border))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let secret = field.is_secret() && !app.reveal;
+    if app.input.is_empty() {
+        let d = field.default_value(&app.answers);
+        let shown = if d.is_empty() {
+            String::new()
+        } else if secret {
+            format!("{}  (generated)", mask(&d))
+        } else {
+            d
+        };
+        f.render_widget(Paragraph::new(Span::styled(shown, Style::new().fg(DIM).italic())), inner);
+        f.set_cursor_position((inner.x, inner.y));
+        return;
+    }
+
+    let display: Vec<char> = if secret { vec!['•'; app.input.len()] } else { app.input.chars().to_vec() };
+    let room = inner.width.saturating_sub(1) as usize;
+    let offset = app.input.cursor.saturating_sub(room);
+    let text: String = display[offset..].iter().take(room + 1).collect();
+    f.render_widget(Paragraph::new(Span::styled(text, Style::new().fg(FG))), inner);
+    f.set_cursor_position((inner.x + (app.input.cursor - offset) as u16, inner.y));
+}
+
+fn draw_select(f: &mut Frame, area: Rect, app: &App, field: &Field, opts: &[String]) {
+    let default = field.default_value(&app.answers);
+    let items: Vec<ListItem> = opts
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let mut spans = vec![
+                Span::styled(format!("{} ", i + 1), Style::new().fg(DIM)),
+                Span::styled(o.clone(), Style::new().fg(FG)),
+            ];
+            if *o == default {
+                spans.push(Span::styled("  default", Style::new().fg(DIM).italic()));
+            }
+            if o == CUSTOM_TAG {
+                spans.push(Span::styled("  type any tag", Style::new().fg(DIM).italic()));
+            }
+            ListItem::new(Line::from(spans))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(ACCENT)))
+        .highlight_style(Style::new().bg(SEL_BG).fg(ACCENT).bold())
+        .highlight_symbol(" ❯ ");
+    let mut state = ListState::default().with_selected(Some(app.option_cursor));
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_confirm(f: &mut Frame, area: Rect, app: &App) {
+    let on = |c: Color| Style::new().fg(Color::Black).bg(c).bold();
+    let off = Style::new().fg(DIM);
+    let line = Line::from(vec![
+        Span::styled("   Yes   ", if app.confirm { on(OK) } else { off }),
+        Span::raw("   "),
+        Span::styled("   No   ", if app.confirm { off } else { on(ERR) }),
+    ]);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ACCENT))
+        .padding(Padding::horizontal(1));
+    f.render_widget(Paragraph::new(line).block(block), area);
+}
+
+// ------------------------------------------------------------------ review
+
+fn draw_review(f: &mut Frame, area: Rect, app: &App) {
+    let svc = app.service();
+    let vis = app.visible();
+    let shown = app.display_answers();
+    let cmd = docker::build(svc, &shown).pretty();
+
+    let warn = app.docker.version.is_none();
+    let cmd_h = (cmd.len() as u16 + 2 + warn as u16).min(area.height / 2 + 2);
+    let [top, bottom] = Layout::vertical([Constraint::Min(5), Constraint::Length(cmd_h)]).spacing(0).areas(area);
+
+    let rows: Vec<Row> = vis
+        .iter()
+        .map(|&i| {
+            let fld = &app.fields[i];
+            let v = app.answers.get(fld.key).map(String::as_str).unwrap_or("");
+            Row::new(vec![
+                Line::from(Span::styled(fld.label.clone(), Style::new().fg(DIM))),
+                Line::from(Span::styled(shown_value(fld, v, app.reveal), Style::new().fg(FG))),
+            ])
+        })
+        .collect();
+    let table = Table::new(rows, [Constraint::Length(30), Constraint::Min(10)])
+        .block(panel(format!(" Review · {} ", svc.name), svc.color).padding(Padding::new(1, 1, 1, 0)))
+        .row_highlight_style(Style::new().bg(SEL_BG))
+        .highlight_symbol("❯ ");
+    let mut state = TableState::default().with_selected(Some(app.review_cursor));
+    f.render_stateful_widget(table, top, &mut state);
+
+    let mut lines: Vec<Line> = vec![];
+    if warn {
+        lines.push(Line::from(Span::styled(
+            "⚠ Docker daemon is not reachable. Start Docker before launching.",
+            Style::new().fg(WARN).bold(),
+        )));
+    }
+    for l in cmd {
+        lines.push(highlight_cmd(&l));
+    }
+    let block = panel(" docker command ", ACCENT).padding(Padding::horizontal(1));
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), bottom);
+}
+
+fn highlight_cmd(line: &str) -> Line<'static> {
+    let indent = line.len() - line.trim_start().len();
+    let mut spans = vec![Span::raw(" ".repeat(indent))];
+    for (i, tok) in line.split_whitespace().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let style = match tok {
+            "docker" | "run" => Style::new().fg(ACCENT).bold(),
+            "\\" => Style::new().fg(BORDER),
+            t if t.starts_with('-') => Style::new().fg(ACCENT2),
+            _ => Style::new().fg(FG),
+        };
+        spans.push(Span::styled(tok.to_string(), style));
+    }
+    Line::from(spans)
+}
