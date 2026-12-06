@@ -3,7 +3,8 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::compose;
-use crate::docker::{self, DockerInfo};
+use crate::connect::Attach;
+use crate::docker::{self, Container, DockerInfo, Job};
 use crate::input::Input;
 use crate::services::{Answers, DefaultValue, Field, FieldKind, Service};
 
@@ -29,6 +30,8 @@ pub enum Outcome {
     Launch(Box<Plan>),
     /// Write a compose file; the second map holds the answers to the compose questions.
     Compose(Box<Plan>, Answers),
+    /// Suspend the TUI to work inside a container, then come back.
+    Attach(Attach),
     Quit,
 }
 
@@ -51,6 +54,19 @@ pub struct App {
     pub review_cursor: usize,
     pub quit_prompt: bool,
     pub outcome: Option<Outcome>,
+    /// Every container docker knows about (refreshed while on the home screen).
+    pub containers: Vec<Container>,
+    /// Show stopped containers on the home screen, not just running ones.
+    pub show_stopped: bool,
+    /// On the home screen: is the cursor in the containers list?
+    pub in_containers: bool,
+    pub container_cursor: usize,
+    /// Container waiting for `y` to be removed.
+    pub remove_prompt: Option<String>,
+    /// Result of the last container action: (message, is_error).
+    pub status: Option<(String, bool)>,
+    /// Container action to run after the next draw, so its message shows first.
+    pub job: Option<(Job, String)>,
     /// Once the review screen has been reached, edits return straight to it.
     from_review: bool,
     /// Set while answering the compose-file questions: index of the first one in `fields`.
@@ -80,10 +96,18 @@ impl App {
             review_cursor: 0,
             quit_prompt: false,
             outcome: None,
+            containers: vec![],
+            show_stopped: false,
+            in_containers: false,
+            container_cursor: 0,
+            remove_prompt: None,
+            status: None,
+            job: None,
             from_review: false,
             export_from: None,
             pending: None,
         };
+        app.refresh();
         if let Some(i) = preselect {
             app.service_cursor = i;
             app.choose_service(i);
@@ -140,6 +164,61 @@ impl App {
             FieldKind::Select(o) => o,
             _ => &[],
         }
+    }
+
+    // ------------------------------------------------------------ containers
+
+    /// Containers listed on the home screen.
+    pub fn shown_containers(&self) -> Vec<&Container> {
+        self.containers.iter().filter(|c| self.show_stopped || c.running).collect()
+    }
+
+    pub fn selected_container(&self) -> Option<&Container> {
+        if !self.in_containers {
+            return None;
+        }
+        self.shown_containers().get(self.container_cursor).copied()
+    }
+
+    /// Reload the container list, keeping the cursor on the same container.
+    pub fn refresh(&mut self) {
+        if self.docker.version.is_none() {
+            return;
+        }
+        let Some(list) = docker::containers() else { return };
+        let keep = self.selected_container().map(|c| c.name.clone());
+        self.docker.containers = list.iter().map(|c| c.name.clone()).collect();
+        self.containers = list;
+        self.fix_container_cursor(keep);
+    }
+
+    fn fix_container_cursor(&mut self, keep: Option<String>) {
+        let shown = self.shown_containers();
+        let n = shown.len();
+        if let Some(i) = keep.and_then(|name| shown.iter().position(|c| c.name == name)) {
+            self.container_cursor = i;
+        } else {
+            self.container_cursor = self.container_cursor.min(n.saturating_sub(1));
+        }
+        if n == 0 {
+            self.in_containers = false;
+        }
+    }
+
+    /// Run after the next draw (see `main::run`).
+    fn queue_job(&mut self, job: Job) {
+        if let Some(name) = self.selected_container().map(|c| c.name.clone()) {
+            self.status = Some((format!("{} {name}…", job.doing()), false));
+            self.job = Some((job, name));
+        }
+    }
+
+    pub fn run_job(&mut self, job: Job, name: &str) {
+        self.status = Some(match job.run(name) {
+            Ok(()) => (format!("{} {name}", job.done()), false),
+            Err(e) => (e, true),
+        });
+        self.refresh();
     }
 
     // ------------------------------------------------------------ navigation
@@ -347,6 +426,13 @@ impl App {
             self.outcome = Some(Outcome::Quit);
             return;
         }
+        if let Some(name) = self.remove_prompt.take() {
+            if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+                self.status = Some((format!("Removing {name}…"), false));
+                self.job = Some((Job::Remove, name));
+            }
+            return;
+        }
         if self.quit_prompt {
             match k.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.outcome = Some(Outcome::Quit),
@@ -402,22 +488,74 @@ impl App {
         }
     }
 
+    /// Home screen: services and containers form one list; `j`/`k` run
+    /// through both, Tab jumps between them.
     fn key_services(&mut self, k: KeyEvent) {
-        let n = self.services.len();
-        if let Some(c) = self.list_nav(k.code, self.service_cursor, n) {
-            self.service_cursor = c;
+        let ns = self.services.len();
+        let nc = self.shown_containers().len();
+        let code = k.code;
+
+        if self.pending == Some('d') {
+            self.pending = None;
+            if code == KeyCode::Char('d')
+                && let Some(c) = self.selected_container()
+            {
+                self.remove_prompt = Some(c.name.clone());
+                return;
+            }
+        }
+        if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
+            self.in_containers = !self.in_containers && nc > 0;
             return;
         }
-        if let Some(i) = Self::digit(k.code, n) {
+        let at = if self.in_containers { ns + self.container_cursor } else { self.service_cursor };
+        if let Some(c) = self.list_nav(code, at, ns + nc) {
+            self.in_containers = c >= ns;
+            if self.in_containers {
+                self.container_cursor = c - ns;
+            } else {
+                self.service_cursor = c;
+            }
+            return;
+        }
+        if let Some(i) = Self::digit(code, ns) {
+            self.in_containers = false;
             self.service_cursor = i;
             self.choose_service(i);
             return;
         }
-        match k.code {
-            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right | KeyCode::Char(' ') => {
-                self.choose_service(self.service_cursor)
+        match code {
+            KeyCode::Char('a') => {
+                let keep = self.selected_container().map(|c| c.name.clone());
+                self.show_stopped = !self.show_stopped;
+                self.fix_container_cursor(keep);
+                return;
             }
-            KeyCode::Char('q') | KeyCode::Esc => self.outcome = Some(Outcome::Quit),
+            KeyCode::Char('r') => {
+                self.status = None;
+                self.refresh();
+                return;
+            }
+            KeyCode::Char('q') | KeyCode::Esc => {
+                self.outcome = Some(Outcome::Quit);
+                return;
+            }
+            _ => {}
+        }
+
+        let Some(c) = self.selected_container().cloned() else {
+            if matches!(code, KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right | KeyCode::Char(' ')) {
+                self.choose_service(self.service_cursor);
+            }
+            return;
+        };
+        match code {
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.outcome = Some(Outcome::Attach(Attach::Connect(c))),
+            KeyCode::Char('s') => self.outcome = Some(Outcome::Attach(Attach::Shell(c))),
+            KeyCode::Char('L') => self.outcome = Some(Outcome::Attach(Attach::Logs(c))),
+            KeyCode::Char('S') => self.queue_job(if c.running { Job::Stop } else { Job::Start }),
+            KeyCode::Char('R') => self.queue_job(Job::Restart),
+            KeyCode::Char('d') => self.pending = Some('d'),
             _ => {}
         }
     }

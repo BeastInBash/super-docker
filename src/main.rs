@@ -8,6 +8,7 @@ mod ui;
 
 use std::io::{self, IsTerminal};
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -15,6 +16,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::cursor::SetCursorStyle;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 
 use app::{App, Mode, Outcome, Plan, Screen};
 use services::get;
@@ -98,11 +100,24 @@ fn main() -> Result<()> {
     let mut app = App::new(catalogue, info, cli.dry_run, preselect);
 
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, &mut app);
+    let result = loop {
+        match run(&mut terminal, &mut app) {
+            // Hand the terminal to the container session, then come back to the dashboard.
+            Ok(Outcome::Attach(action)) => {
+                suspend()?;
+                connect::attach(&action, &app.services)?;
+                resume(&mut terminal)?;
+                app.status = None;
+                app.refresh();
+            }
+            other => break other,
+        }
+    };
     let _ = execute!(io::stdout(), SetCursorStyle::DefaultUserShape);
     ratatui::restore();
 
     match result? {
+        Outcome::Attach(_) => unreachable!("handled while the TUI runs"),
         Outcome::Quit => {
             println!("{DIM}Nothing started. Bye!{RESET}");
             Ok(())
@@ -112,10 +127,34 @@ fn main() -> Result<()> {
     }
 }
 
+fn suspend() -> Result<()> {
+    execute!(io::stdout(), SetCursorStyle::DefaultUserShape, LeaveAlternateScreen)?;
+    terminal::disable_raw_mode()?;
+    // Start each session on a clean screen; earlier output stays in scrollback.
+    execute!(io::stdout(), terminal::Clear(terminal::ClearType::All), ratatui::crossterm::cursor::MoveTo(0, 0))?;
+    Ok(())
+}
+
+fn resume(terminal: &mut DefaultTerminal) -> Result<()> {
+    terminal::enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    terminal.clear()?;
+    Ok(())
+}
+
+/// How often the home screen reloads the container list.
+const REFRESH: Duration = Duration::from_secs(2);
+
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<Outcome> {
     let mut bar_cursor = None;
     loop {
         terminal.draw(|f| ui::draw(f, app))?;
+
+        // Drawn first so its "Stopping…" message is on screen while it runs.
+        if let Some((job, name)) = app.job.take() {
+            app.run_job(job, &name);
+            continue;
+        }
 
         // Vim-like cursor shape: thin bar while inserting, block in normal mode.
         let want_bar = app.screen == Screen::Question && app.mode == Mode::Insert;
@@ -125,6 +164,12 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<Outcome> {
             bar_cursor = Some(want_bar);
         }
 
+        if !event::poll(REFRESH)? {
+            if app.screen == Screen::Services {
+                app.refresh();
+            }
+            continue;
+        }
         if let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {

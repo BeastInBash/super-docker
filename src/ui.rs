@@ -5,7 +5,7 @@ use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Row, Table,
+    Block, BorderType, Borders, Clear, HighlightSpacing, List, ListItem, ListState, Padding, Paragraph, Row, Table,
     TableState, Wrap,
 };
 
@@ -36,6 +36,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     draw_footer(f, footer, app);
     if app.quit_prompt {
         draw_quit(f);
+    }
+    if let Some(name) = &app.remove_prompt {
+        draw_remove(f, name);
     }
 }
 
@@ -105,11 +108,35 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
     let (badge, color, hints): (&str, Color, Vec<(&str, &str)>) = match app.screen {
-        Screen::Services => (
-            "SERVICES",
-            ACCENT,
-            vec![("j/k", "move"), ("gg/G", "top/bottom"), ("1-9", "jump"), ("↵/l", "select"), ("q", "quit")],
-        ),
+        Screen::Services => match app.selected_container() {
+            Some(c) => (
+                "CONTAINER",
+                OK,
+                vec![
+                    ("↵", if c.running { "open" } else { "start + open" }),
+                    ("s", "shell"),
+                    ("L", "logs"),
+                    ("S", if c.running { "stop" } else { "start" }),
+                    ("R", "restart"),
+                    ("dd", "remove"),
+                    ("a", if app.show_stopped { "hide stopped" } else { "show stopped" }),
+                    ("tab", "services"),
+                    ("q", "quit"),
+                ],
+            ),
+            None => (
+                "SERVICES",
+                ACCENT,
+                vec![
+                    ("j/k", "move"),
+                    ("1-9", "jump"),
+                    ("↵/l", "set up"),
+                    ("tab", "containers"),
+                    ("a", if app.show_stopped { "hide stopped" } else { "show stopped" }),
+                    ("q", "quit"),
+                ],
+            ),
+        },
         Screen::Review => (
             "REVIEW",
             OK,
@@ -188,6 +215,32 @@ fn draw_quit(f: &mut Frame) {
     f.render_widget(Paragraph::new(text).alignment(Alignment::Center).block(block), area);
 }
 
+fn draw_remove(f: &mut Frame, name: &str) {
+    let width = (name.chars().count() as u16 + 36).max(48);
+    let area = centered(f.area(), width, 7);
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ERR))
+        .title(Span::styled(" Remove container ", Style::new().fg(ERR).bold()))
+        .padding(Padding::vertical(1));
+    let text = vec![
+        Line::from(vec![
+            Span::styled("Remove ", Style::new().fg(FG)),
+            Span::styled(name.to_string(), Style::new().fg(FG).bold()),
+            Span::styled("? Named volumes are kept.", Style::new().fg(FG)),
+        ]),
+        Line::default(),
+        Line::from(vec![
+            Span::styled("y", Style::new().fg(ERR).bold()),
+            Span::styled(" remove    ", Style::new().fg(DIM)),
+            Span::styled("any key", Style::new().fg(FG).bold()),
+            Span::styled(" keep", Style::new().fg(DIM)),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(text).alignment(Alignment::Center).block(block), area);
+}
+
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
@@ -197,7 +250,9 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 // ------------------------------------------------------------------ service picker
 
 fn draw_services(f: &mut Frame, area: Rect, app: &App) {
-    let [left, right] = Layout::horizontal([Constraint::Length(34), Constraint::Min(20)]).spacing(1).areas(area);
+    let [left, right] = Layout::horizontal([Constraint::Length(38), Constraint::Min(20)]).spacing(1).areas(area);
+    let services_h = app.services.len() as u16 + 4;
+    let [top, bottom] = Layout::vertical([Constraint::Length(services_h), Constraint::Min(5)]).areas(left);
 
     let items: Vec<ListItem> = app
         .services
@@ -212,12 +267,21 @@ fn draw_services(f: &mut Frame, area: Rect, app: &App) {
         })
         .collect();
     let list = List::new(items)
-        .block(panel(" Choose a service ", ACCENT).padding(Padding::vertical(1)))
+        .block(panel(" New service ", if app.in_containers { DIM } else { ACCENT }).padding(Padding::vertical(1)))
         .highlight_style(Style::new().bg(SEL_BG))
         .highlight_symbol(" ▌ ")
+        .highlight_spacing(HighlightSpacing::Always)
         .repeat_highlight_symbol(false);
-    let mut state = ListState::default().with_selected(Some(app.service_cursor));
-    f.render_stateful_widget(list, left, &mut state);
+    let sel = (!app.in_containers).then_some(app.service_cursor);
+    let mut state = ListState::default().with_selected(sel);
+    f.render_stateful_widget(list, top, &mut state);
+
+    draw_container_list(f, bottom, app);
+
+    if let Some(c) = app.selected_container() {
+        draw_container_details(f, right, app, c);
+        return;
+    }
 
     let s = &app.services[app.service_cursor];
     let kv = |k: &str, v: String| {
@@ -245,6 +309,132 @@ fn draw_services(f: &mut Frame, area: Rect, app: &App) {
     }
     let block = panel(" Details ", ACCENT).padding(Padding::new(2, 2, 1, 0));
     f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), right);
+}
+
+fn draw_container_list(f: &mut Frame, area: Rect, app: &App) {
+    let shown = app.shown_containers();
+    let running = app.containers.iter().filter(|c| c.running).count();
+    let title = if app.show_stopped {
+        format!(" Containers · {running} running, {} stopped ", app.containers.len() - running)
+    } else {
+        format!(" Containers · {running} running ")
+    };
+    let mut block = panel(title, if app.in_containers { OK } else { DIM }).padding(Padding::vertical(1));
+    if let Some((msg, err)) = &app.status {
+        let (icon, color) = if *err { ("✖ ", ERR) } else { ("● ", OK) };
+        let room = area.width.saturating_sub(6) as usize;
+        block = block.title_bottom(Line::from(vec![
+            Span::styled(format!(" {icon}"), Style::new().fg(color)),
+            Span::styled(format!("{} ", truncate(msg, room)), Style::new().fg(color)),
+        ]));
+    }
+
+    if shown.is_empty() {
+        let msg = if app.docker.version.is_none() {
+            vec![Line::from(Span::styled("  Docker is not reachable", Style::new().fg(DIM)))]
+        } else {
+            let mut m = vec![Line::from(Span::styled("  Nothing running yet", Style::new().fg(DIM)))];
+            if !app.show_stopped && !app.containers.is_empty() {
+                m.push(Line::from(vec![
+                    Span::styled("  a ", Style::new().fg(FG).bold()),
+                    Span::styled("show stopped containers", Style::new().fg(DIM)),
+                ]));
+            }
+            m
+        };
+        f.render_widget(Paragraph::new(msg).block(block), area);
+        return;
+    }
+
+    // Borders, highlight symbol and the dot take 8 columns.
+    let width = area.width.saturating_sub(8) as usize;
+    let items: Vec<ListItem> = shown
+        .iter()
+        .map(|c| {
+            let svc = crate::docker::service_of(c, &app.services);
+            let (dot, name_style) = if c.running {
+                (Span::styled("● ", Style::new().fg(OK)), Style::new().fg(FG).bold())
+            } else {
+                (Span::styled("○ ", Style::new().fg(DIM)), Style::new().fg(DIM))
+            };
+            let kind = svc.map(|s| s.id).unwrap_or("");
+            let name = truncate(&c.name, width.saturating_sub(kind.len() + 1).max(8));
+            let gap = width.saturating_sub(name.chars().count() + kind.len());
+            ListItem::new(Line::from(vec![
+                dot,
+                Span::styled(name, name_style),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(kind, Style::new().fg(svc.map(|s| s.color).unwrap_or(DIM))),
+            ]))
+        })
+        .collect();
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(Style::new().bg(SEL_BG))
+        .highlight_symbol(" ▌ ")
+        .highlight_spacing(HighlightSpacing::Always)
+        .repeat_highlight_symbol(false);
+    let sel = app.in_containers.then_some(app.container_cursor);
+    let mut state = ListState::default().with_selected(sel);
+    f.render_stateful_widget(list, area, &mut state);
+}
+
+fn draw_container_details(f: &mut Frame, area: Rect, app: &App, c: &crate::docker::Container) {
+    let svc = crate::docker::service_of(c, &app.services);
+    let client = svc.and_then(|s| s.client).map(|f| f(&Default::default()).name);
+    let kv = |k: &str, v: Span<'static>| Line::from(vec![Span::styled(format!("{k:<10}"), Style::new().fg(DIM)), v]);
+    let plain = |v: String| Span::styled(v, Style::new().fg(FG));
+
+    let state = if c.running {
+        Span::styled(format!("● {}", c.status), Style::new().fg(OK))
+    } else {
+        Span::styled(format!("○ {}", c.status), Style::new().fg(DIM))
+    };
+    let ports = if c.ports.is_empty() { "none published".to_string() } else { c.ports.join("  ") };
+    let mut lines = vec![
+        Line::from(Span::styled(
+            c.name.clone(),
+            Style::new().fg(svc.map(|s| s.color).unwrap_or(FG)).bold().add_modifier(Modifier::UNDERLINED),
+        )),
+        Line::from(Span::styled(
+            svc.map(|s| s.name).unwrap_or("Container"),
+            Style::new().fg(DIM).italic(),
+        )),
+        Line::default(),
+        kv("Status", state),
+        kv("Image", plain(c.image.clone())),
+        kv("Ports", plain(ports)),
+    ];
+    if !c.service.is_empty() {
+        lines.push(kv("Managed", plain("started by super-docker".into())));
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled("Actions", Style::new().fg(FG).bold())));
+
+    let open = match client {
+        Some(name) => format!("open {name}, logged in"),
+        None => "open a shell (bash or sh)".to_string(),
+    };
+    let open = if c.running { open } else { format!("start it, then {open}") };
+    let mut actions = vec![("↵", open)];
+    if client.is_some() {
+        actions.push(("s", "open a shell (bash or sh)".into()));
+    }
+    actions.extend([
+        ("L", "follow its logs".to_string()),
+        ("S", if c.running { "stop" } else { "start" }.to_string()),
+        ("R", "restart".to_string()),
+        ("dd", "remove (volumes are kept)".to_string()),
+    ]);
+    let accent = svc.map(|s| s.color).unwrap_or(ACCENT);
+    for (key, what) in actions {
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {key:<4}"), Style::new().fg(accent).bold()),
+            Span::styled(what, Style::new().fg(FG)),
+        ]));
+    }
+    let block = panel(" Details ", OK).padding(Padding::new(2, 2, 1, 0));
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
 }
 
 // ------------------------------------------------------------------ questions

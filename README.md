@@ -59,6 +59,28 @@ super-docker services         # list supported services
 
 Containers are labelled `managed-by=super-docker`.
 
+## Dashboard: your containers
+
+The home screen lists the services you can set up and, below them, your containers: every
+running container on the machine, not only the ones super-docker started. `a` shows stopped
+ones too. The list refreshes every 2 seconds. `Tab` jumps between the two lists, and `j`/`k` move
+through both.
+
+On a container:
+
+| Key   | Does                                                                     |
+|-------|--------------------------------------------------------------------------|
+| `↵`   | Open it: the database's client, logged in, for Postgres, MySQL, MariaDB, MongoDB and Redis; bash (or sh) for anything else. A stopped container is started first. |
+| `s`   | Open a shell (bash, or sh when the image has no bash)                    |
+| `L`   | Follow its logs; `q` or `Esc` goes back                                  |
+| `S`   | Stop / start                                                             |
+| `R`   | Restart                                                                  |
+| `dd`  | Remove (asks first; named volumes are kept)                              |
+
+Databases are recognised by super-docker's label or by their official image (`postgres:16`,
+`redis`…), and their credentials are read from the container's settings, so containers you
+started by hand open logged in too. Leaving the shell brings you back to the dashboard.
+
 ## Connect to the database
 
 After a database starts (with `docker run`, or with "Start it now?" when saving a compose file),
@@ -93,6 +115,9 @@ for any service. super-docker then asks:
 With `--dry-run`, the compose file is printed instead of written.
 
 ## Keybindings
+
+**Dashboard**: see the table above, plus `1`-`9` to set up a service, `Tab` to switch lists,
+`a` show/hide stopped containers, `r` refresh, `q` quit.
 
 **Lists (service picker, option questions, review)**
 
@@ -138,7 +163,7 @@ src/
   services.rs  service catalogue: questions, env vars, connection info
   docker.rs    docker probing and command building
   compose.rs   compose file generation and .env handling
-  connect.rs   "connect now?" prompt and the database shell handoff
+  connect.rs   interactive sessions: "connect now?", dashboard connect/shell/logs
 ```
 
 `cargo test -- --include-ignored` also checks every service's compose file with
