@@ -168,6 +168,26 @@ pub struct Service {
     pub args: fn(&Answers) -> Vec<String>,
     pub connection: fn(&Answers) -> Vec<(&'static str, String)>,
     pub shell: fn(&Answers) -> String,
+    /// Interactive database client offered right after the container starts.
+    pub client: Option<fn(&Answers) -> Client>,
+}
+
+/// An interactive client run inside the container with `docker exec -it`.
+pub struct Client {
+    /// What the user is offered, e.g. "psql".
+    pub name: &'static str,
+    /// Environment for both commands. Values travel through docker's own
+    /// environment (`-e KEY`), so passwords never show up in `ps` on the host.
+    pub env: Vec<(&'static str, String)>,
+    /// The interactive shell.
+    pub cmd: Vec<String>,
+    /// Exits 0 once the server accepts connections. It must fail while the
+    /// image's first-start setup runs its temporary, local-only server.
+    pub ready: Vec<String>,
+}
+
+fn sh(script: &str) -> Vec<String> {
+    vec!["sh".into(), "-c".into(), script.into()]
 }
 
 pub const CUSTOM_TAG: &str = "custom…";
@@ -378,6 +398,13 @@ fn postgres() -> Service {
             )]
         },
         shell: |a| format!("docker exec -it {} psql -U {} -d {}", get(a, "name"), get(a, "user"), get(a, "db")),
+        // The setup server listens on no TCP port, so a TCP check only passes on the real one.
+        client: Some(|a| Client {
+            name: "psql",
+            env: vec![("PGPASSWORD", get(a, "password").into())],
+            cmd: vec!["psql".into(), "-U".into(), get(a, "user").into(), "-d".into(), get(a, "db").into()],
+            ready: vec!["pg_isready".into(), "-q".into(), "-h".into(), "127.0.0.1".into(), "-U".into(), get(a, "user").into()],
+        }),
     }
 }
 
@@ -423,6 +450,20 @@ fn mysql_like_connection(a: &Answers) -> Vec<(&'static str, String)> {
     out
 }
 
+/// The setup server runs with --skip-networking, so a TCP ping only passes on the real one.
+fn mysql_like_client(a: &Answers, client: &'static str, admin: &str) -> Client {
+    let mut cmd = vec![client.to_string(), "-uroot".to_string()];
+    if !get(a, "db").is_empty() {
+        cmd.push(get(a, "db").to_string());
+    }
+    Client {
+        name: client,
+        env: vec![("MYSQL_PWD", get(a, "root_password").to_string())],
+        cmd,
+        ready: vec![admin.into(), "ping".into(), "-h127.0.0.1".into(), "-uroot".into(), "--silent".into()],
+    }
+}
+
 fn mysql() -> Service {
     Service {
         id: "mysql",
@@ -440,6 +481,7 @@ fn mysql() -> Service {
         args: no_cmd,
         connection: mysql_like_connection,
         shell: |a| format!("docker exec -it {} mysql -uroot -p", get(a, "name")),
+        client: Some(|a| mysql_like_client(a, "mysql", "mysqladmin")),
     }
 }
 
@@ -460,6 +502,7 @@ fn mariadb() -> Service {
         args: no_cmd,
         connection: mysql_like_connection,
         shell: |a| format!("docker exec -it {} mariadb -uroot -p", get(a, "name")),
+        client: Some(|a| mysql_like_client(a, "mariadb", "mariadb-admin")),
     }
 }
 
@@ -516,6 +559,23 @@ fn mongodb() -> Service {
                 format!("docker exec -it {} mongosh", get(a, "name"))
             }
         },
+        // The setup server only listens on 127.0.0.1, the real one on every
+        // interface, so readiness is checked on the container's own address.
+        client: Some(|a| {
+            let auth = is_yes(a, "auth");
+            let mut env = vec![];
+            let mut cmd = "exec mongosh".to_string();
+            if auth {
+                env = vec![("SD_USER", get(a, "user").to_string()), ("SD_PASSWORD", get(a, "password").to_string())];
+                cmd.push_str(r#" -u "$SD_USER" -p "$SD_PASSWORD" --authenticationDatabase admin"#);
+            }
+            Client {
+                name: "mongosh",
+                env,
+                cmd: sh(&cmd),
+                ready: sh(r#"mongosh --quiet --host "$(hostname -i | cut -d' ' -f1)" --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null"#),
+            }
+        }),
     }
 }
 
@@ -570,6 +630,15 @@ fn redis() -> Service {
             let ask = if is_yes(a, "auth") { " --askpass" } else { "" };
             format!("docker exec -it {} redis-cli{ask}", get(a, "name"))
         },
+        client: Some(|a| {
+            let env = if is_yes(a, "auth") { vec![("REDISCLI_AUTH", get(a, "password").to_string())] } else { vec![] };
+            Client {
+                name: "redis-cli",
+                env,
+                cmd: vec!["redis-cli".into()],
+                ready: sh("redis-cli ping | grep -q PONG"),
+            }
+        }),
     }
 }
 
@@ -619,6 +688,7 @@ fn rabbitmq() -> Service {
             out
         },
         shell: |a| format!("docker exec -it {} rabbitmq-diagnostics status", get(a, "name")),
+        client: None,
     }
 }
 
@@ -646,5 +716,44 @@ fn memcached() -> Service {
         },
         connection: |a| vec![("Address", format!("localhost:{}", get(a, "port")))],
         shell: |a| format!("docker exec -it {} sh", get(a, "name")),
+        client: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answers(svc: &Service) -> Answers {
+        let mut a = Answers::new();
+        for f in svc.questions() {
+            let v = f.default_value(&a);
+            a.insert(f.key.to_string(), v);
+        }
+        a.insert("auth".into(), "yes".into());
+        a.entry("password".into()).or_insert_with(|| "pw-secret".into());
+        a
+    }
+
+    #[test]
+    fn databases_offer_a_client_without_passwords_on_the_command_line() {
+        for svc in all() {
+            let is_db = ["postgres", "mysql", "mariadb", "mongodb", "redis"].contains(&svc.id);
+            let Some(client) = svc.client.map(|f| f(&answers(&svc))) else {
+                assert!(!is_db, "{} should offer a client", svc.id);
+                continue;
+            };
+            assert!(is_db, "{} unexpectedly offers a client", svc.id);
+            let a = answers(&svc);
+            for key in ["password", "root_password"] {
+                let pw = get(&a, key);
+                if pw.is_empty() {
+                    continue;
+                }
+                for arg in client.cmd.iter().chain(&client.ready) {
+                    assert!(!arg.contains(pw), "{}: password in argv {arg:?}", svc.id);
+                }
+            }
+        }
     }
 }

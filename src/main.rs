@@ -1,4 +1,6 @@
 mod app;
+mod compose;
+mod connect;
 mod docker;
 mod input;
 mod services;
@@ -31,6 +33,10 @@ struct Cli {
     /// Print the docker command instead of running it
     #[arg(long)]
     dry_run: bool,
+
+    /// Update super-docker to the latest version on GitHub (needs cargo)
+    #[arg(short, long, conflicts_with_all = ["service", "dry_run"])]
+    update: bool,
 }
 
 #[derive(Subcommand)]
@@ -49,6 +55,9 @@ const RESET: &str = "\x1b[0m";
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if cli.update {
+        return update();
+    }
     let catalogue = services::all();
 
     match cli.command {
@@ -99,6 +108,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Outcome::Launch(plan) => launch(&plan, cli.dry_run, docker_ok),
+        Outcome::Compose(plan, export) => write_compose(&plan, &export, cli.dry_run, docker_ok),
     }
 }
 
@@ -164,5 +174,93 @@ fn launch(plan: &Plan, dry_run: bool, docker_ok: bool) -> Result<()> {
         println!("  {DIM}{label:<12}{RESET} {value}");
     }
     println!();
+    connect::offer(svc, a)
+}
+
+fn write_compose(plan: &Plan, export: &services::Answers, dry_run: bool, docker_ok: bool) -> Result<()> {
+    let svc = &plan.service;
+    let a = &plan.answers;
+    let target = compose::target(export);
+
+    if dry_run {
+        let (yaml, env) = compose::render(svc, a, services::is_yes(export, compose::ENV));
+        println!("{DIM}# would write {}{RESET}\n{yaml}", target.display());
+        if !env.is_empty() {
+            println!("{DIM}# would set in .env{RESET}");
+            for (k, v) in env {
+                println!("{k}={v}");
+            }
+        }
+        return Ok(());
+    }
+
+    let written = compose::write(svc, a, export)?;
+    let dir = written.file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    println!("\n{GREEN}{BOLD}✔{RESET} Wrote {BOLD}{}{RESET}", written.file.display());
+    if let Some(env) = &written.env_file {
+        println!("{GREEN}{BOLD}✔{RESET} Saved passwords to {BOLD}{}{RESET} {DIM}(keep it out of git){RESET}", env.display());
+    }
+
+    // -f is only needed for a non-default file name inside that folder.
+    let file_flag = match written.file.file_name().and_then(|n| n.to_str()) {
+        Some("compose.yaml") | Some("docker-compose.yml") | None => String::new(),
+        Some(n) => format!(" -f {n}"),
+    };
+    let started = services::is_yes(export, compose::UP);
+    if started {
+        if !docker_ok {
+            bail!("the Docker daemon is not reachable. Start Docker, then run: cd {} && docker compose up -d", dir.display());
+        }
+        println!("\n{BLUE}{BOLD}◆{RESET} Starting {BOLD}{}{RESET} with docker compose\n", svc.name);
+        let status = Command::new("docker")
+            .args(["compose", "up", "-d"])
+            .current_dir(&dir)
+            .status()
+            .context("failed to run docker compose")?;
+        if !status.success() {
+            bail!("docker compose up failed ({status})");
+        }
+        println!("\n{GREEN}{BOLD}✔{RESET} {BOLD}{}{RESET} is up and running\n", get(a, "name"));
+        for (label, value) in (svc.connection)(a) {
+            println!("  {DIM}{label:<12}{RESET} {BOLD}{value}{RESET}");
+        }
+    }
+
+    let cd = if dir == std::env::current_dir().unwrap_or_default() {
+        String::new()
+    } else {
+        format!("cd {} && ", docker::shell_quote(&dir.display().to_string()))
+    };
+    println!();
+    for (label, value) in [
+        ("Start", format!("{cd}docker compose{file_flag} up -d")),
+        ("Logs", format!("{cd}docker compose{file_flag} logs -f {}", svc.id)),
+        ("Stop", format!("{cd}docker compose{file_flag} down")),
+    ] {
+        println!("  {DIM}{label:<12}{RESET} {value}");
+    }
+    println!();
+    if started {
+        connect::offer(svc, a)?;
+    }
+    Ok(())
+}
+
+/// Reinstall from the GitHub repository with cargo. cargo skips the build
+/// when the installed binary already comes from the latest commit.
+fn update() -> Result<()> {
+    let repo = env!("CARGO_PKG_REPOSITORY");
+    println!("{BLUE}{BOLD}◆{RESET} Updating {BOLD}super-docker{RESET} {DIM}(installed: v{}){RESET} from {repo}\n", env!("CARGO_PKG_VERSION"));
+    let status = match Command::new("cargo").args(["install", "--locked", "--git", repo, "super-docker"]).status() {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            bail!("cargo is not installed. Install Rust from https://rustup.rs, then run super-docker --update again")
+        }
+        Err(e) => return Err(e).context("failed to run cargo"),
+    };
+    if !status.success() {
+        bail!("the update failed ({status}). The installed version is unchanged");
+    }
+    println!("\n{GREEN}{BOLD}✔{RESET} super-docker is up to date");
     Ok(())
 }

@@ -115,6 +115,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             OK,
             vec![
                 ("↵", if app.dry_run { "print command" } else { "launch" }),
+                ("c", "save compose file"),
                 ("j/k", "move"),
                 ("e", "edit"),
                 ("tab", "reveal secrets"),
@@ -280,7 +281,12 @@ fn draw_question(f: &mut Frame, area: Rect, app: &App) {
             }
         })
         .collect();
-    let steps_block = panel(format!(" ● {} ", svc.name), svc.color).padding(Padding::new(1, 1, 1, 0));
+    let steps_title = if app.exporting() {
+        format!(" ● {} → compose file ", svc.name)
+    } else {
+        format!(" ● {} ", svc.name)
+    };
+    let steps_block = panel(steps_title, svc.color).padding(Padding::new(1, 1, 1, 0));
     f.render_widget(Paragraph::new(steps).block(steps_block), left);
 
     // Question card
@@ -463,7 +469,7 @@ fn draw_review(f: &mut Frame, area: Rect, app: &App) {
     for l in cmd {
         lines.push(highlight_cmd(&l));
     }
-    let block = panel(" docker command ", ACCENT).padding(Padding::horizontal(1));
+    let block = panel(" docker command  ·  c saves it as a compose file ", ACCENT).padding(Padding::horizontal(1));
     f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), bottom);
 }
 

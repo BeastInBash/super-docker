@@ -2,6 +2,7 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::compose;
 use crate::docker::{self, DockerInfo};
 use crate::input::Input;
 use crate::services::{Answers, DefaultValue, Field, FieldKind, Service};
@@ -26,6 +27,8 @@ pub struct Plan {
 
 pub enum Outcome {
     Launch(Box<Plan>),
+    /// Write a compose file; the second map holds the answers to the compose questions.
+    Compose(Box<Plan>, Answers),
     Quit,
 }
 
@@ -50,6 +53,8 @@ pub struct App {
     pub outcome: Option<Outcome>,
     /// Once the review screen has been reached, edits return straight to it.
     from_review: bool,
+    /// Set while answering the compose-file questions: index of the first one in `fields`.
+    export_from: Option<usize>,
     /// First key of a two-key vim command (`dd`, `cc`, `gg`, `dw`…).
     pending: Option<char>,
 }
@@ -76,6 +81,7 @@ impl App {
             quit_prompt: false,
             outcome: None,
             from_review: false,
+            export_from: None,
             pending: None,
         };
         if let Some(i) = preselect {
@@ -93,14 +99,23 @@ impl App {
         &self.fields[self.q_idx]
     }
 
-    /// Indices of the questions that apply given the answers so far.
-    pub fn visible(&self) -> Vec<usize> {
-        (0..self.fields.len()).filter(|&i| self.fields[i].visible(&self.answers)).collect()
+    /// True while answering the compose-file questions.
+    pub fn exporting(&self) -> bool {
+        self.export_from.is_some()
     }
 
-    /// Answers for visible questions only (drops answers to questions that no longer apply).
+    /// Indices of the questions that apply given the answers so far (only the
+    /// compose questions while exporting).
+    pub fn visible(&self) -> Vec<usize> {
+        (self.export_from.unwrap_or(0)..self.fields.len())
+            .filter(|&i| self.fields[i].visible(&self.answers))
+            .collect()
+    }
+
+    /// Answers for visible service questions only (drops answers to questions that no longer apply).
     pub fn effective_answers(&self) -> Answers {
-        self.fields
+        let end = self.export_from.unwrap_or(self.fields.len());
+        self.fields[..end]
             .iter()
             .filter(|f| f.visible(&self.answers))
             .filter_map(|f| self.answers.get(f.key).map(|v| (f.key.to_string(), v.clone())))
@@ -144,6 +159,7 @@ impl App {
                 f.default = DefaultValue::Static(name);
             }
             self.answers.clear();
+            self.export_from = None;
             self.from_review = false;
             self.review_cursor = 0;
         }
@@ -183,6 +199,13 @@ impl App {
 
     fn advance(&mut self) {
         let vis = self.visible();
+        if self.exporting() {
+            match vis.iter().copied().find(|&i| i > self.q_idx) {
+                Some(i) => self.enter_question(i),
+                None => self.finish_export(),
+            }
+            return;
+        }
         let next = if self.from_review {
             // Jump to any newly-relevant unanswered question, else back to review.
             vis.iter().copied().find(|&i| !self.answers.contains_key(self.fields[i].key))
@@ -199,11 +222,40 @@ impl App {
         let prev = self.visible().into_iter().rev().find(|&i| i < self.q_idx);
         match prev {
             Some(i) => self.enter_question(i),
+            None if self.exporting() => self.cancel_export(),
             None => {
                 self.screen = Screen::Services;
                 self.error = None;
             }
         }
+    }
+
+    fn start_export(&mut self) {
+        let has_secrets = self.effective_answers().keys().any(|k| {
+            self.fields.iter().any(|f| f.key == k && f.is_secret())
+        });
+        let start = self.fields.len();
+        self.fields.extend(compose::questions(has_secrets));
+        self.export_from = Some(start);
+        self.enter_question(start);
+    }
+
+    fn cancel_export(&mut self) {
+        if let Some(start) = self.export_from.take() {
+            self.fields.truncate(start);
+        }
+        self.go_review();
+    }
+
+    fn finish_export(&mut self) {
+        let Some(start) = self.export_from else { return };
+        let export: Answers = self.fields[start..]
+            .iter()
+            .filter(|f| f.visible(&self.answers))
+            .filter_map(|f| self.answers.get(f.key).map(|v| (f.key.to_string(), v.clone())))
+            .collect();
+        let plan = Plan { service: self.service().clone(), answers: self.effective_answers() };
+        self.outcome = Some(Outcome::Compose(Box::new(plan), export));
     }
 
     fn fill_default(&mut self) {
@@ -551,6 +603,7 @@ impl App {
         }
         match k.code {
             KeyCode::Enter | KeyCode::Char('y') => self.launch(),
+            KeyCode::Char('c') => self.start_export(),
             KeyCode::Char('e') | KeyCode::Char('i') | KeyCode::Char('l') | KeyCode::Right => {
                 if let Some(&i) = vis.get(self.review_cursor) {
                     self.enter_question(i);
