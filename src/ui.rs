@@ -9,6 +9,7 @@ use ratatui::widgets::{
     TableState, Wrap,
 };
 
+use crate::anim::{self, Scene};
 use crate::app::{App, Mode, Screen};
 use crate::docker;
 use crate::services::{CUSTOM_TAG, Field, FieldKind};
@@ -308,7 +309,17 @@ fn draw_services(f: &mut Frame, area: Rect, app: &App) {
         ]));
     }
     let block = panel(" Details ", ACCENT).padding(Padding::new(2, 2, 1, 0));
+    let anim_area = below(block.inner(right), &lines);
     f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), right);
+    anim::draw(f.buffer_mut(), anim_area, Scene::of(Some(s.id)), s.color, app.tick, true);
+}
+
+/// The free part of a details panel under its text (counting wrapped lines).
+fn below(inner: Rect, lines: &[Line]) -> Rect {
+    let w = inner.width.max(1) as usize;
+    let used: usize = lines.iter().map(|l| l.width().div_ceil(w).max(1)).sum();
+    let top = used as u16 + 2;
+    Rect { y: inner.y + top, height: inner.height.saturating_sub(top + 1), ..inner }
 }
 
 fn draw_container_list(f: &mut Frame, area: Rect, app: &App) {
@@ -434,7 +445,10 @@ fn draw_container_details(f: &mut Frame, area: Rect, app: &App, c: &crate::docke
         ]));
     }
     let block = panel(" Details ", OK).padding(Padding::new(2, 2, 1, 0));
+    let anim_area = below(block.inner(area), &lines);
     f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+    let scene = Scene::of(svc.map(|s| s.id));
+    anim::draw(f.buffer_mut(), anim_area, scene, svc.map(|s| s.color).unwrap_or(ACCENT), app.tick, c.running);
 }
 
 // ------------------------------------------------------------------ questions

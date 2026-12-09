@@ -67,6 +67,8 @@ pub struct App {
     pub status: Option<(String, bool)>,
     /// Container action to run after the next draw, so its message shows first.
     pub job: Option<(Job, String)>,
+    /// Animation frame counter, set by the event loop.
+    pub tick: u64,
     /// Once the review screen has been reached, edits return straight to it.
     from_review: bool,
     /// Set while answering the compose-file questions: index of the first one in `fields`.
@@ -103,6 +105,7 @@ impl App {
             remove_prompt: None,
             status: None,
             job: None,
+            tick: 0,
             from_review: false,
             export_from: None,
             pending: None,

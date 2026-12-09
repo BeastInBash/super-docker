@@ -1,3 +1,4 @@
+mod anim;
 mod app;
 mod compose;
 mod connect;
@@ -8,7 +9,7 @@ mod ui;
 
 use std::io::{self, IsTerminal};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -144,10 +145,15 @@ fn resume(terminal: &mut DefaultTerminal) -> Result<()> {
 
 /// How often the home screen reloads the container list.
 const REFRESH: Duration = Duration::from_secs(2);
+/// Frame time of the home screen's animation.
+const FRAME: Duration = Duration::from_millis(80);
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<Outcome> {
     let mut bar_cursor = None;
+    let started = Instant::now();
+    let mut refreshed = Instant::now();
     loop {
+        app.tick = (started.elapsed().as_millis() / FRAME.as_millis()) as u64;
         terminal.draw(|f| ui::draw(f, app))?;
 
         // Drawn first so its "Stopping…" message is on screen while it runs.
@@ -164,9 +170,12 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> Result<Outcome> {
             bar_cursor = Some(want_bar);
         }
 
-        if !event::poll(REFRESH)? {
-            if app.screen == Screen::Services {
+        // The home screen animates, so it wakes every frame; other screens only on input.
+        let home = app.screen == Screen::Services;
+        if !event::poll(if home { FRAME } else { REFRESH })? {
+            if home && refreshed.elapsed() >= REFRESH {
                 app.refresh();
+                refreshed = Instant::now();
             }
             continue;
         }
