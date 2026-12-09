@@ -11,6 +11,8 @@ Pick a service, answer a few questions (each with a sensible default), review th
 handy commands for logs, shell, stop and removal. For databases, super-docker then offers to
 drop you straight into the database's own shell.
 
+![The home screen: services to set up, your containers, and the PostgreSQL details panel](images/img-1.png)
+
 ## Supported services
 
 | Service    | Image       | Asks about                                             |
@@ -59,6 +61,12 @@ super-docker services         # list supported services
 
 Containers are labelled `managed-by=super-docker`.
 
+The wizard asks one question at a time, each with a default:
+
+![Step 1: the container name, with its default filled in](images/img-2.png)
+
+![Step 2: choosing the image version from a list](images/img-3.png)
+
 ## Dashboard: your containers
 
 The home screen lists the services you can set up and, below them, your containers: every
@@ -66,11 +74,14 @@ running container on the machine, not only the ones super-docker started. `a` sh
 ones too. The list refreshes every 2 seconds. `Tab` jumps between the two lists, and `j`/`k` move
 through both.
 
+![The dashboard with a running PostgreSQL container selected](images/img-4.png)
+
 On a container:
 
 | Key   | Does                                                                     |
 |-------|--------------------------------------------------------------------------|
 | `↵`   | Open it: the database's client, logged in, for Postgres, MySQL, MariaDB, MongoDB and Redis; bash (or sh) for anything else. A stopped container is started first. |
+| `i`   | Inspect: login details, ports, networks, mounts, environment and labels (see below) |
 | `s`   | Open a shell (bash, or sh when the image has no bash)                    |
 | `L`   | Follow its logs; `q` or `Esc` goes back                                  |
 | `S`   | Stop / start                                                             |
@@ -80,6 +91,16 @@ On a container:
 Databases are recognised by super-docker's label or by their official image (`postgres:16`,
 `redis`…), and their credentials are read from the container's settings, so containers you
 started by hand open logged in too. Leaving the shell brings you back to the dashboard.
+
+### Inspect
+
+`i` on a container opens a summary of `docker inspect`. The **Access** panel at the top shows
+what you need to connect: username, password, database, host port and a ready-made
+connection URL. For containers super-docker doesn't recognise, it lists the user and
+secret-looking environment variables and the published ports instead. Passwords and other
+secrets are hidden until you press `tab` (or `p`), and hidden again when you leave. Below it,
+Ports, Networks, Mounts, Environment and Labels are listed as tables: scroll with `j`/`k`,
+`Ctrl-d`/`Ctrl-u`, `gg`/`G`; `r` reloads, `Esc` or `h` goes back.
 
 ## Connect to the database
 
@@ -98,6 +119,8 @@ then opens its client inside the container, already logged in:
 Passwords are handed over through Docker's environment, not the command line. Leaving the
 client leaves the container running. The wait matters on first start: the official images run
 a temporary setup server before the real one, and super-docker waits for the real one.
+
+![psql opened inside the container, already logged in](images/img-5.png)
 
 ## Save as a compose file
 
@@ -164,6 +187,8 @@ src/
   docker.rs    docker probing and command building
   compose.rs   compose file generation and .env handling
   connect.rs   interactive sessions: "connect now?", dashboard connect/shell/logs
+  inspect.rs   docker inspect, summarised for the inspect screen
+  anim.rs      the details panel's per-service animations
 ```
 
 `cargo test -- --include-ignored` also checks every service's compose file with

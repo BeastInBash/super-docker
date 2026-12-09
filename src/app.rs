@@ -1,11 +1,14 @@
 //! Application state and key handling for the interactive wizard.
 
+use std::cell::Cell;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::compose;
 use crate::connect::Attach;
 use crate::docker::{self, Container, DockerInfo, Job};
 use crate::input::Input;
+use crate::inspect::{self, Detail};
 use crate::services::{Answers, DefaultValue, Field, FieldKind, Service};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -13,6 +16,8 @@ pub enum Screen {
     Services,
     Question,
     Review,
+    /// Details of one container (`i` on the home screen).
+    Inspect,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -69,6 +74,11 @@ pub struct App {
     pub job: Option<(Job, String)>,
     /// Animation frame counter, set by the event loop.
     pub tick: u64,
+    /// The container shown on the inspect screen.
+    pub inspect: Option<Detail>,
+    pub inspect_scroll: u16,
+    /// Furthest the inspect screen can scroll, as of the last draw.
+    pub inspect_max: Cell<u16>,
     /// Once the review screen has been reached, edits return straight to it.
     from_review: bool,
     /// Set while answering the compose-file questions: index of the first one in `fields`.
@@ -106,6 +116,9 @@ impl App {
             status: None,
             job: None,
             tick: 0,
+            inspect: None,
+            inspect_scroll: 0,
+            inspect_max: Cell::new(0),
             from_review: false,
             export_from: None,
             pending: None,
@@ -457,7 +470,82 @@ impl App {
                 }
             }
             Screen::Review => self.key_review(k),
+            Screen::Inspect => self.key_inspect(k),
         }
+    }
+
+    // ------------------------------------------------------------ inspect
+
+    fn open_inspect(&mut self, c: &Container) {
+        let svc = docker::service_of(c, &self.services);
+        match inspect::load(c, svc) {
+            Ok(d) => {
+                self.inspect = Some(d);
+                self.inspect_scroll = 0;
+                self.reveal = false;
+                self.screen = Screen::Inspect;
+            }
+            Err(e) => self.status = Some((e, true)),
+        }
+    }
+
+    /// The home-screen container the inspect screen is showing.
+    pub fn inspected(&self) -> Option<&Container> {
+        let name = &self.inspect.as_ref()?.name;
+        self.containers.iter().find(|c| &c.name == name)
+    }
+
+    fn key_inspect(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let max = self.inspect_max.get();
+        let page = 10;
+        if self.pending.take() == Some('g') && k.code == KeyCode::Char('g') {
+            self.inspect_scroll = 0;
+            return;
+        }
+        let s = self.inspect_scroll;
+        self.inspect_scroll = match k.code {
+            KeyCode::Char('d') if ctrl => s.saturating_add(page),
+            KeyCode::Char('u') if ctrl => s.saturating_sub(page),
+            KeyCode::Char('j') | KeyCode::Down => s.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => s.saturating_sub(1),
+            KeyCode::PageDown | KeyCode::Char(' ') => s.saturating_add(page),
+            KeyCode::PageUp => s.saturating_sub(page),
+            KeyCode::Char('G') | KeyCode::End => max,
+            KeyCode::Home => 0,
+            KeyCode::Char('g') => {
+                self.pending = Some('g');
+                s
+            }
+            KeyCode::Tab | KeyCode::Char('p') => {
+                self.reveal = !self.reveal;
+                s
+            }
+            KeyCode::Char('r') => {
+                self.refresh();
+                if let Some(c) = self.inspected().cloned() {
+                    let scroll = s;
+                    let reveal = self.reveal;
+                    self.open_inspect(&c);
+                    self.reveal = reveal;
+                    scroll
+                } else {
+                    s
+                }
+            }
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace | KeyCode::Char('i') => {
+                self.screen = Screen::Services;
+                self.reveal = false;
+                self.inspect = None;
+                s
+            }
+            KeyCode::Char('q') => {
+                self.quit_prompt = true;
+                s
+            }
+            _ => s,
+        }
+        .min(max);
     }
 
     /// Shared list navigation (j/k, arrows, gg/G, Home/End). Returns true if handled.
@@ -555,6 +643,7 @@ impl App {
         match code {
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.outcome = Some(Outcome::Attach(Attach::Connect(c))),
             KeyCode::Char('s') => self.outcome = Some(Outcome::Attach(Attach::Shell(c))),
+            KeyCode::Char('i') => self.open_inspect(&c),
             KeyCode::Char('L') => self.outcome = Some(Outcome::Attach(Attach::Logs(c))),
             KeyCode::Char('S') => self.queue_job(if c.running { Job::Stop } else { Job::Start }),
             KeyCode::Char('R') => self.queue_job(Job::Restart),

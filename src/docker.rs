@@ -197,7 +197,7 @@ pub fn answers_from(container: &str, service_id: &str) -> Answers {
     answers_for(container, service_id, &env, &cmd)
 }
 
-fn answers_for(container: &str, service_id: &str, env: &[(&str, &str)], cmd: &[&str]) -> Answers {
+pub fn answers_for(container: &str, service_id: &str, env: &[(&str, &str)], cmd: &[&str]) -> Answers {
     let var = |keys: &[&str]| {
         keys.iter()
             .find_map(|k| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.to_string()))
@@ -219,10 +219,20 @@ fn answers_for(container: &str, service_id: &str, env: &[(&str, &str)], cmd: &[&
         "mysql" => {
             set("root_password", var(&["MYSQL_ROOT_PASSWORD"]));
             set("db", var(&["MYSQL_DATABASE"]));
+            set("user", var(&["MYSQL_USER"]));
+            set("user_password", var(&["MYSQL_PASSWORD"]));
         }
         "mariadb" => {
             set("root_password", var(&["MARIADB_ROOT_PASSWORD", "MYSQL_ROOT_PASSWORD"]));
             set("db", var(&["MARIADB_DATABASE", "MYSQL_DATABASE"]));
+            set("user", var(&["MARIADB_USER", "MYSQL_USER"]));
+            set("user_password", var(&["MARIADB_PASSWORD", "MYSQL_PASSWORD"]));
+        }
+        "rabbitmq" => {
+            let user = var(&["RABBITMQ_DEFAULT_USER"]);
+            let pass = var(&["RABBITMQ_DEFAULT_PASS"]);
+            set("user", if user.is_empty() { "guest".into() } else { user });
+            set("password", if pass.is_empty() { "guest".into() } else { pass });
         }
         "mongodb" => {
             let user = var(&["MONGO_INITDB_ROOT_USERNAME"]);

@@ -11,6 +11,7 @@ use ratatui::widgets::{
 
 use crate::anim::{self, Scene};
 use crate::app::{App, Mode, Screen};
+use crate::inspect::{Detail, Item};
 use crate::docker;
 use crate::services::{CUSTOM_TAG, Field, FieldKind};
 
@@ -33,6 +34,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Services => draw_services(f, body, app),
         Screen::Question => draw_question(f, body, app),
         Screen::Review => draw_review(f, body, app),
+        Screen::Inspect => draw_inspect(f, body, app),
     }
     draw_footer(f, footer, app);
     if app.quit_prompt {
@@ -115,6 +117,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 OK,
                 vec![
                     ("↵", if c.running { "open" } else { "start + open" }),
+                    ("i", "inspect"),
                     ("s", "shell"),
                     ("L", "logs"),
                     ("S", if c.running { "stop" } else { "start" }),
@@ -138,6 +141,19 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 ],
             ),
         },
+        Screen::Inspect => (
+            "INSPECT",
+            OK,
+            vec![
+                ("tab/p", if app.reveal { "hide secrets" } else { "show secrets" }),
+                ("j/k", "scroll"),
+                ("^d/^u", "page"),
+                ("gg/G", "top/bottom"),
+                ("r", "reload"),
+                ("esc/h", "back"),
+                ("q", "quit"),
+            ],
+        ),
         Screen::Review => (
             "REVIEW",
             OK,
@@ -427,7 +443,7 @@ fn draw_container_details(f: &mut Frame, area: Rect, app: &App, c: &crate::docke
         None => "open a shell (bash or sh)".to_string(),
     };
     let open = if c.running { open } else { format!("start it, then {open}") };
-    let mut actions = vec![("↵", open)];
+    let mut actions = vec![("↵", open), ("i", "inspect: login, ports, env, mounts".to_string())];
     if client.is_some() {
         actions.push(("s", "open a shell (bash or sh)".into()));
     }
@@ -449,6 +465,200 @@ fn draw_container_details(f: &mut Frame, area: Rect, app: &App, c: &crate::docke
     f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
     let scene = Scene::of(svc.map(|s| s.id));
     anim::draw(f.buffer_mut(), anim_area, scene, svc.map(|s| s.color).unwrap_or(ACCENT), app.tick, c.running);
+}
+
+// ------------------------------------------------------------------ inspect
+
+fn draw_inspect(f: &mut Frame, area: Rect, app: &App) {
+    let Some(d) = &app.inspect else { return };
+    let container = app.inspected();
+    let svc = container.and_then(|c| docker::service_of(c, &app.services));
+    let color = svc.map(|s| s.color).unwrap_or(ACCENT);
+
+    let cols = |r: Rect| Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)]).spacing(1).areas::<2>(r);
+
+    // Access: the details you came for, highlighted.
+    let label_w = d.access.iter().map(|i| i.label.chars().count()).max().unwrap_or(0).max(8) + 2;
+    let mut lines: Vec<Line> = d
+        .access
+        .iter()
+        .map(|i| {
+            let value = if i.is_secret() && !app.reveal && i.shown(false) == crate::inspect::MASK {
+                Span::styled(crate::inspect::MASK, Style::new().fg(DIM).bold())
+            } else if i.is_secret() && app.reveal {
+                Span::styled(i.shown(true), Style::new().fg(WARN).bold())
+            } else {
+                Span::styled(i.shown(app.reveal), Style::new().fg(FG).bold())
+            };
+            Line::from(vec![Span::styled(format!("{:<label_w$}", i.label), Style::new().fg(color)), value])
+        })
+        .collect();
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled("No credentials or published ports found", Style::new().fg(DIM))));
+    }
+    let access = lines;
+    let name = match container {
+        Some(c) if c.running => Span::styled(format!(" ● {} ", d.name), Style::new().fg(OK).bold()),
+        _ => Span::styled(format!(" ○ {} ", d.name), Style::new().fg(DIM).bold()),
+    };
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(color))
+        .title(Line::from(vec![Span::styled(" Access ", Style::new().fg(color).bold()), Span::styled("·", DIM), name]))
+        .padding(Padding::new(2, 2, 1, 0));
+    if d.access.iter().any(Item::is_secret) {
+        let hint = if app.reveal { " tab hide " } else { " tab show passwords " };
+        block = block.title_bottom(Line::from(Span::styled(hint, Style::new().fg(DIM))).right_aligned());
+    }
+    let ov: Vec<Line> = d
+        .overview
+        .iter()
+        .map(|i| {
+            let style = if i.label == "Status" {
+                Style::new().fg(if container.is_some_and(|c| c.running) { OK } else { DIM })
+            } else {
+                Style::new().fg(FG)
+            };
+            Line::from(vec![Span::styled(format!("{:<10}", i.label), Style::new().fg(DIM)), Span::styled(i.shown(app.reveal), style)])
+        })
+        .collect();
+    // Tall enough for the wrapped text of the taller panel (borders + top padding + 1).
+    let [l, r] = cols(area);
+    let wrapped = |lines: &[Line], w: u16| -> u16 {
+        let w = w.saturating_sub(6).max(1) as usize;
+        lines.iter().map(|l| l.width().div_ceil(w).max(1) as u16).sum()
+    };
+    let top_h = (wrapped(&access, l.width).max(wrapped(&ov, r.width)) + 4).min(area.height / 2 + 2);
+    let [top, bottom] = Layout::vertical([Constraint::Length(top_h), Constraint::Min(5)]).areas(area);
+    let [left, right] = cols(top);
+    f.render_widget(Paragraph::new(access).block(block).wrap(Wrap { trim: false }), left);
+
+    let title = svc.map_or(" Overview ".to_string(), |s| format!(" Overview · {} ", s.name));
+    f.render_widget(
+        Paragraph::new(ov).block(panel(title, ACCENT).padding(Padding::new(2, 2, 1, 0))).wrap(Wrap { trim: false }),
+        right,
+    );
+
+    // Everything else, as tables, scrollable.
+    let block = panel(" Ports · Networks · Mounts · Environment ", ACCENT).padding(Padding::new(2, 2, 1, 0));
+    let inner = block.inner(bottom);
+    let lines = inspect_tables(d, app.reveal, color, inner.width as usize);
+    let max = (lines.len() as u16).saturating_sub(inner.height);
+    app.inspect_max.set(max);
+    let scroll = app.inspect_scroll.min(max);
+    let block = if max > 0 {
+        block.title_bottom(
+            Line::from(Span::styled(format!(" {}/{} ", scroll + inner.height.min(lines.len() as u16), lines.len()), DIM))
+                .right_aligned(),
+        )
+    } else {
+        block
+    };
+    f.render_widget(Paragraph::new(lines).block(block).scroll((scroll, 0)), bottom);
+}
+
+fn inspect_tables(d: &Detail, reveal: bool, color: Color, width: usize) -> Vec<Line<'static>> {
+    let mut out = vec![];
+    let section = |out: &mut Vec<Line<'static>>, title: &str, n: usize| {
+        if !out.is_empty() {
+            out.push(Line::default());
+        }
+        out.push(Line::from(vec![
+            Span::styled(title.to_string(), Style::new().fg(color).bold()),
+            Span::styled(format!("  {n}"), Style::new().fg(DIM)),
+        ]));
+    };
+
+    section(&mut out, "Ports", d.ports.len());
+    let rows = d
+        .ports
+        .iter()
+        .map(|(inner, host)| {
+            let hs = if host == "not published" { Style::new().fg(DIM).italic() } else { Style::new().fg(FG).bold() };
+            vec![(inner.clone(), Style::new().fg(FG)), (host.clone(), hs)]
+        })
+        .collect();
+    table(&mut out, &["CONTAINER", "HOST"], rows, width);
+
+    section(&mut out, "Networks", d.networks.len());
+    let rows = d.networks.iter().map(|n| n.iter().map(|v| (v.clone(), Style::new().fg(FG))).collect()).collect();
+    table(&mut out, &["NETWORK", "IP ADDRESS", "GATEWAY"], rows, width);
+
+    section(&mut out, "Mounts", d.mounts.len());
+    let rows = d
+        .mounts
+        .iter()
+        .map(|m| {
+            vec![
+                (m[0].clone(), Style::new().fg(DIM)),
+                (m[1].clone(), Style::new().fg(FG)),
+                (m[2].clone(), Style::new().fg(FG)),
+                (m[3].clone(), Style::new().fg(if m[3] == "rw" { OK } else { WARN })),
+            ]
+        })
+        .collect();
+    table(&mut out, &["TYPE", "SOURCE", "MOUNTED AT", "MODE"], rows, width);
+
+    section(&mut out, "Environment", d.env.len());
+    let rows = d
+        .env
+        .iter()
+        .map(|i| {
+            let vs = match (i.is_secret(), reveal) {
+                (true, false) => Style::new().fg(DIM),
+                (true, true) => Style::new().fg(WARN).bold(),
+                _ => Style::new().fg(FG),
+            };
+            vec![(i.label.clone(), Style::new().fg(ACCENT2)), (i.shown(reveal), vs)]
+        })
+        .collect();
+    table(&mut out, &["NAME", "VALUE"], rows, width);
+
+    section(&mut out, "Labels", d.labels.len());
+    let rows = d
+        .labels
+        .iter()
+        .map(|(k, v)| vec![(k.clone(), Style::new().fg(DIM)), (v.clone(), Style::new().fg(FG))])
+        .collect();
+    table(&mut out, &["KEY", "VALUE"], rows, width);
+    out
+}
+
+/// Aligned columns; the last one takes the remaining width and is cut with `…`.
+fn table(out: &mut Vec<Line<'static>>, head: &[&str], rows: Vec<Vec<(String, Style)>>, width: usize) {
+    if rows.is_empty() {
+        out.push(Line::from(Span::styled("  none", Style::new().fg(DIM).italic())));
+        return;
+    }
+    let n = head.len();
+    let mut widths: Vec<usize> = head.iter().map(|h| h.chars().count()).collect();
+    for r in &rows {
+        for (i, (v, _)) in r.iter().enumerate() {
+            widths[i] = widths[i].max(v.chars().count());
+        }
+    }
+    // Keep leading columns from crowding out the last one.
+    let cap = (width / n.max(2)).max(12);
+    for w in widths.iter_mut().take(n - 1) {
+        *w = (*w).min(cap.max(width * 2 / 5));
+    }
+    let lead: usize = widths.iter().take(n - 1).map(|w| w + 3).sum::<usize>() + 2;
+    let last = width.saturating_sub(lead).max(8);
+    let cell = |v: &str, i: usize| {
+        if i == n - 1 { truncate(v, last) } else { format!("{:<w$}   ", truncate(v, widths[i]), w = widths[i]) }
+    };
+    out.push(Line::from(
+        std::iter::once(Span::raw("  "))
+            .chain(head.iter().enumerate().map(|(i, h)| Span::styled(cell(h, i), Style::new().fg(DIM))))
+            .collect::<Vec<_>>(),
+    ));
+    for r in rows {
+        out.push(Line::from(
+            std::iter::once(Span::raw("  "))
+                .chain(r.into_iter().enumerate().map(|(i, (v, st))| Span::styled(cell(&v, i), st)))
+                .collect::<Vec<_>>(),
+        ));
+    }
 }
 
 // ------------------------------------------------------------------ questions

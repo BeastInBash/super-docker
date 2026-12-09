@@ -4,6 +4,7 @@ mod compose;
 mod connect;
 mod docker;
 mod input;
+mod inspect;
 mod services;
 mod ui;
 
