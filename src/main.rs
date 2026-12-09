@@ -44,7 +44,7 @@ struct Cli {
     #[arg(long)]
     dry_run: bool,
 
-    /// Update super-docker to the latest version on GitHub (needs cargo)
+    /// Update super-docker to the latest release on GitHub
     #[arg(short, long, conflicts_with_all = ["service", "dry_run"])]
     update: bool,
 }
@@ -323,14 +323,77 @@ fn write_compose(plan: &Plan, export: &services::Answers, dry_run: bool, docker_
 
 /// Reinstall from the GitHub repository with cargo. cargo skips the build
 /// when the installed binary already comes from the latest commit.
+/// Update from the latest GitHub release with its installer script, so no
+/// Rust toolchain is needed. Before the first release, falls back to cargo.
 fn update() -> Result<()> {
     let repo = env!("CARGO_PKG_REPOSITORY");
-    println!("{BLUE}{BOLD}◆{RESET} Updating {BOLD}super-docker{RESET} {DIM}(installed: v{}){RESET} from {repo}\n", env!("CARGO_PKG_VERSION"));
+    let current = env!("CARGO_PKG_VERSION");
+    println!("{BLUE}{BOLD}◆{RESET} Checking for updates {DIM}(installed: v{current}){RESET}\n");
+
+    let Some(tag) = latest_release(repo) else {
+        return update_with_cargo(repo);
+    };
+    let latest = tag.trim_start_matches('v');
+    if !is_newer(latest, current) {
+        println!("{GREEN}{BOLD}✔{RESET} super-docker v{current} is the latest version");
+        return Ok(());
+    }
+    println!("  Updating {BOLD}v{current}{RESET} → {BOLD}v{latest}{RESET}\n");
+
+    let mut cmd = if cfg!(windows) {
+        let url = format!("{repo}/releases/download/{tag}/super-docker-installer.ps1");
+        let mut c = Command::new("powershell");
+        c.args(["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", &format!("irm {url} | iex")]);
+        c
+    } else {
+        let url = format!("{repo}/releases/download/{tag}/super-docker-installer.sh");
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("curl --proto '=https' --tlsv1.2 -LsSf '{url}' | sh")]);
+        c
+    };
+    // "Unmanaged" installs put the binary straight into this folder and don't touch PATH.
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+        cmd.env("SUPER_DOCKER_UNMANAGED_INSTALL", dir);
+    }
+    let status = cmd.status().context("failed to run the installer")?;
+    if !status.success() {
+        bail!("the update failed ({status}). The installed version is unchanged");
+    }
+    println!("\n{GREEN}{BOLD}✔{RESET} super-docker is now v{latest}");
+    Ok(())
+}
+
+/// Tag of the latest GitHub release (`v0.2.0`), from where `/releases/latest`
+/// redirects. `None` when there is no release or GitHub can't be reached.
+fn latest_release(repo: &str) -> Option<String> {
+    let out = Command::new("curl")
+        .args(["-fsSL", "-o", if cfg!(windows) { "NUL" } else { "/dev/null" }, "-w", "%{url_effective}"])
+        .arg(format!("{repo}/releases/latest"))
+        .output()
+        .ok()?;
+    let url = String::from_utf8_lossy(&out.stdout);
+    url.rsplit_once("/releases/tag/").map(|(_, tag)| tag.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+/// Compares `1.2.3` style versions; anything unparsable counts as not newer.
+fn is_newer(latest: &str, current: &str) -> bool {
+    let parse = |v: &str| -> Option<Vec<u64>> {
+        v.split(['-', '+']).next()?.split('.').map(|n| n.parse().ok()).collect()
+    };
+    match (parse(latest), parse(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
+fn update_with_cargo(repo: &str) -> Result<()> {
+    println!("  {DIM}No release found on GitHub; building the latest commit with cargo.{RESET}\n");
     let status = match Command::new("cargo").args(["install", "--locked", "--git", repo, "super-docker"]).status() {
         Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            bail!("cargo is not installed. Install Rust from https://rustup.rs, then run super-docker --update again")
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => bail!(
+            "couldn't find a release on GitHub, and cargo is not installed to build one. \
+             Check your connection, or see {repo}#install"
+        ),
         Err(e) => return Err(e).context("failed to run cargo"),
     };
     if !status.success() {
@@ -338,4 +401,19 @@ fn update() -> Result<()> {
     }
     println!("\n{GREEN}{BOLD}✔{RESET} super-docker is up to date");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+
+    #[test]
+    fn compares_versions_numerically() {
+        assert!(is_newer("0.2.0", "0.1.0"));
+        assert!(is_newer("0.10.0", "0.9.3"));
+        assert!(is_newer("1.0.0", "0.99.99"));
+        assert!(!is_newer("0.2.0", "0.2.0"));
+        assert!(!is_newer("0.1.9", "0.2.0"));
+        assert!(!is_newer("garbage", "0.1.0"));
+    }
 }

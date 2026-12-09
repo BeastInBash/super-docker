@@ -34,20 +34,39 @@ exist and invalid tags or names are caught before anything runs. Passwords defau
 
 ## Install
 
+You only need Docker. No Rust toolchain required.
+
+**macOS and Linux**
+
 ```sh
-cargo install --git https://github.com/BeastInBash/super-docker
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/BeastInBash/super-docker/releases/latest/download/super-docker-installer.sh | sh
 ```
 
-Or from a clone: `cargo install --path .`
+**Windows** (PowerShell)
 
-To update later:
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/BeastInBash/super-docker/releases/latest/download/super-docker-installer.ps1 | iex"
+```
+
+The installer picks the right build for your system and puts `super-docker` on your `PATH`.
+You can also download a build yourself from the
+[releases page](https://github.com/BeastInBash/super-docker/releases): Linux (x86_64,
+ARM64), macOS (Intel, Apple Silicon) and Windows (x86_64).
+
+**With cargo** (builds from source):
+
+```sh
+cargo install --locked --git https://github.com/BeastInBash/super-docker
+```
+
+### Update
 
 ```sh
 super-docker --update         # or -u
 ```
 
-This reinstalls from the latest commit on GitHub with cargo, and skips the build when you
-already have it.
+This checks GitHub for a newer release and installs it in place of the current binary. If
+there's no release yet, it builds the latest commit with cargo instead.
 
 ## Usage
 
@@ -292,3 +311,20 @@ src/
 `docker compose config` (needs Docker).
 
 To add a service, add a constructor in `services.rs` and list it in `services::all()`.
+
+## Releasing
+
+Releases are built by [cargo-dist](https://github.com/axodotdev/cargo-dist)
+(`.github/workflows/release.yml`, configured in `dist-workspace.toml`). To publish one:
+
+1. Bump `version` in `Cargo.toml` (e.g. `0.2.0`) and commit.
+2. Tag that commit with the same version and push the tag:
+
+   ```sh
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+GitHub Actions then builds every platform, creates the GitHub Release with the archives,
+checksums and both installer scripts, and `super-docker --update` picks it up. After changing
+`dist-workspace.toml`, run `dist generate` to refresh the workflow.
