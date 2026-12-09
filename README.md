@@ -57,6 +57,7 @@ super-docker -s postgres      # skip the picker (aliases: pg, mongo, rabbit, …
 super-docker --dry-run        # print the docker command instead of running it
 super-docker ps               # list containers started by super-docker
 super-docker services         # list supported services
+super-docker keys             # print the keymap cheatsheet
 ```
 
 Containers are labelled `managed-by=super-docker`.
@@ -94,13 +95,28 @@ started by hand open logged in too. Leaving the shell brings you back to the das
 
 ### Inspect
 
-`i` on a container opens a summary of `docker inspect`. The **Access** panel at the top shows
-what you need to connect: username, password, database, host port and a ready-made
-connection URL. For containers super-docker doesn't recognise, it lists the user and
-secret-looking environment variables and the published ports instead. Passwords and other
-secrets are hidden until you press `tab` (or `p`), and hidden again when you leave. Below it,
-Ports, Networks, Mounts, Environment and Labels are listed as tables: scroll with `j`/`k`,
-`Ctrl-d`/`Ctrl-u`, `gg`/`G`; `r` reloads, `Esc` or `h` goes back.
+Press `i` on any container to inspect it. This is `docker inspect` cut down to what you
+actually need, so you don't have to dig through hundreds of lines of JSON:
+
+![The inspect screen for a stopped PostgreSQL container: access details, overview, ports, networks, mounts, environment and labels](images/img-6.png)
+
+- **Access** (top left, in the service's colour) is how you get in: username, password,
+  database, host port and a ready-to-copy connection URL. For MySQL/MariaDB the extra app user
+  is shown too, and Mongo/Redis without a password say so. For containers super-docker doesn't
+  recognise, it lists user- and secret-looking environment variables (`DB_USER`, `DB_PASSWORD`,
+  `SECRET_KEY`, `API_TOKEN`…) and the published ports instead.
+- **Overview** (top right): status, image, short ID, when it was created and started or
+  stopped, restart policy, command, memory limit, working directory, the user it runs as and,
+  for compose containers, the project name.
+- **Ports · Networks · Mounts · Environment · Labels** (bottom) as tables: each container port
+  and where it's published (or "not published"), each network with its IP and gateway, each
+  volume or bind mount with where it's mounted and whether it's read-write, then every
+  environment variable and label.
+
+Passwords and other secrets are hidden by default, including inside the URL, the command and
+the environment table. `Tab` (or `p`) shows them and hides them again; they're hidden again
+whenever you leave the screen. Scroll with `j`/`k`, `Ctrl-d`/`Ctrl-u`, `gg`/`G`; `r` reloads,
+`Esc` or `h` goes back.
 
 ## Connect to the database
 
@@ -137,43 +153,123 @@ for any service. super-docker then asks:
 
 With `--dry-run`, the compose file is printed instead of written.
 
-## Keybindings
+## Keymap cheatsheet
 
-**Dashboard**: see the table above, plus `1`-`9` to set up a service, `Tab` to switch lists,
-`a` show/hide stopped containers, `r` refresh, `q` quit.
+Press `?` anywhere in the app (except while typing in a text field) to see this cheatsheet,
+or print it in your terminal with:
 
-**Lists (service picker, option questions, review)**
+```sh
+super-docker keys
+```
 
-| Key                 | Action                     |
-|---------------------|----------------------------|
-| `j` / `k`, `↓` / `↑` | move                       |
-| `gg` / `G`          | top / bottom               |
-| `1`–`9`             | pick an item directly      |
-| `Enter` / `l` / `→` | choose                     |
-| `h` / `Esc` / `←`   | back to previous question  |
-| `q`                 | quit (asks first)          |
+Text fields work like vim: they start in INSERT mode (bar cursor), and `Esc` switches to
+NORMAL mode (block cursor). An empty field uses the default shown in grey. The prompt after
+a launch that asks whether to connect takes `y` / `n`, `h` / `l` or `Tab` to toggle, `Enter`
+to confirm, and `Esc` or `q` to skip.
 
-**Text inputs** are modal, like vim. They start in INSERT mode (bar cursor). `Esc` switches to
-NORMAL mode (block cursor).
+<!-- keys:start -->
+**Dashboard**
 
-| INSERT                         | NORMAL                                         |
-|--------------------------------|------------------------------------------------|
-| `Enter` / `↓` next question    | `j` / `Enter` next, `k` previous question      |
-| `↑` / `Shift-Tab` previous     | `h` `l` `w` `b` `e` `0` `^` `$` motions        |
-| `Tab` load default to edit     | `i` `a` `I` `A` insert; `s` `S` `C` change     |
-| `Ctrl-w` delete word           | `x` `X` `D`, `dd` `dw` `d$` `d0` delete        |
-| `Ctrl-u` delete to start       | `cc` `cw` `c$` change                          |
-| `Ctrl-a` / `Ctrl-e` home / end | `gg` start of line                             |
-| `Ctrl-r` reveal password       | `Ctrl-r` reveal password, `q` quit             |
+| Key | Action |
+|-----|--------|
+| `j k` `↓ ↑` | move through services and containers |
+| `gg` `G` | top / bottom |
+| `Tab` | switch between services and containers |
+| `1-9` | set up that service |
+| `Enter` `l` | set up the service / open the container |
+| `a` | show / hide stopped containers |
+| `r` | refresh the container list |
+| `?` | this cheatsheet |
+| `q` `Esc` | quit |
 
-An empty input uses the default shown in grey.
+**On a container**
 
-**Yes/No**: `y` / `n` answer straight away, `h` / `l` or `Tab` toggle, `Enter` confirm.
+| Key | Action |
+|-----|--------|
+| `Enter` | open its client, logged in (starts it first) |
+| `i` | inspect: login, ports, networks, mounts, env |
+| `s` | open a shell (bash or sh) |
+| `L` | follow its logs |
+| `S` | stop / start |
+| `R` | restart |
+| `dd` | remove (asks first; volumes are kept) |
 
-**Connect now?** (after launch): `y` / `n` answer straight away, `h` / `l` or `Tab` toggle,
-`Enter` confirm, `Esc` or `q` skip.
+**Inspect**
 
-**Review**: `Enter` launch, `c` save as compose file, `e` edit the highlighted answer, `Tab` show/hide secrets, `Esc` back.
+| Key | Action |
+|-----|--------|
+| `Tab` `p` | show / hide passwords and secrets |
+| `j k` `↓ ↑` | scroll |
+| `Ctrl-d` `Ctrl-u` | page down / up |
+| `gg` `G` | top / bottom |
+| `r` | reload |
+| `Esc` `h` | back to the dashboard |
+
+**Choosing from a list**
+
+| Key | Action |
+|-----|--------|
+| `j k` `↓ ↑` | move |
+| `gg` `G` | top / bottom |
+| `1-9` | pick an option directly |
+| `Enter` `l` `→` | choose |
+| `h` `Esc` `←` | previous question |
+
+**Yes / No**
+
+| Key | Action |
+|-----|--------|
+| `y` `n` | answer straight away |
+| `h l` `Tab` | toggle |
+| `Enter` | confirm |
+| `k` `Esc` | previous question |
+
+**Text input: INSERT**
+
+| Key | Action |
+|-----|--------|
+| `Enter` `↓` | next question (empty = default) |
+| `↑` `Shift-Tab` | previous question |
+| `Tab` | load the default to edit it |
+| `Ctrl-w` | delete word |
+| `Ctrl-u` | delete to start |
+| `Ctrl-a` `Ctrl-e` | start / end of line |
+| `Ctrl-r` | reveal the password |
+| `Esc` | NORMAL mode |
+
+**Text input: NORMAL**
+
+| Key | Action |
+|-----|--------|
+| `j` `Enter` | next question |
+| `k` | previous question |
+| `h l w b e 0 ^ $` | move |
+| `i a I A` | insert |
+| `x X D` | delete character / to end |
+| `dd dw d$ d0` | delete line / word / to end / to start |
+| `cc cw c$` `s S C` | change |
+| `gg` | start of line |
+| `Ctrl-r` | reveal the password |
+
+**Review**
+
+| Key | Action |
+|-----|--------|
+| `Enter` | launch (or print the command with --dry-run) |
+| `c` | save as a compose file |
+| `j k` | move |
+| `e` | edit the highlighted answer |
+| `Tab` | show / hide secrets |
+| `Esc` | back |
+
+**Everywhere**
+
+| Key | Action |
+|-----|--------|
+| `?` | this cheatsheet (not while typing) |
+| `q` | quit (asks first, except on the dashboard) |
+| `Ctrl-c` | quit now |
+<!-- keys:end -->
 
 ## Project layout
 
@@ -188,6 +284,7 @@ src/
   compose.rs   compose file generation and .env handling
   connect.rs   interactive sessions: "connect now?", dashboard connect/shell/logs
   inspect.rs   docker inspect, summarised for the inspect screen
+  keys.rs      the keymap cheatsheet (the ? overlay, `super-docker keys`, this README)
   anim.rs      the details panel's per-service animations
 ```
 

@@ -43,6 +43,74 @@ pub fn draw(f: &mut Frame, app: &App) {
     if let Some(name) = &app.remove_prompt {
         draw_remove(f, name);
     }
+    if app.help {
+        draw_help(f, app);
+    }
+}
+
+/// The `?` keymap overlay: sections flow into as many columns as fit, and
+/// scroll together when they still don't.
+fn draw_help(f: &mut Frame, app: &App) {
+    use crate::keys::{SECTIONS, key_width};
+    let full = f.area();
+    let area = Rect::new(full.x + 2, full.y + 1, full.width.saturating_sub(4), full.height.saturating_sub(2));
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(ACCENT))
+        .title(Span::styled(" Keymap ", Style::new().fg(ACCENT).bold()))
+        .title_bottom(
+            Line::from(vec![
+                Span::styled(" j/k ", Style::new().fg(FG).bold()),
+                Span::styled("scroll   ", Style::new().fg(DIM)),
+                Span::styled("any other key ", Style::new().fg(FG).bold()),
+                Span::styled("close   ", Style::new().fg(DIM)),
+                Span::styled("super-docker keys ", Style::new().fg(FG).bold()),
+                Span::styled("prints this ", Style::new().fg(DIM)),
+            ])
+            .right_aligned(),
+        )
+        .padding(Padding::new(2, 2, 1, 0));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let kw = key_width();
+    let sections: Vec<Vec<Line>> = SECTIONS
+        .iter()
+        .map(|s| {
+            let mut lines = vec![Line::from(Span::styled(s.title, Style::new().fg(ACCENT).bold()))];
+            for (k, what) in s.keys {
+                lines.push(Line::from(vec![
+                    Span::styled(format!("  {k:<kw$}  "), Style::new().fg(FG).bold()),
+                    Span::styled(*what, Style::new().fg(DIM)),
+                ]));
+            }
+            lines.push(Line::default());
+            lines
+        })
+        .collect();
+    let widest = sections.iter().flatten().map(Line::width).max().unwrap_or(40) as u16 + 3;
+    let ncols = (inner.width / widest).clamp(1, SECTIONS.len() as u16) as usize;
+    let total: usize = sections.iter().map(Vec::len).sum();
+    let target = total.div_ceil(ncols).max(inner.height as usize);
+    let mut cols: Vec<Vec<Line>> = vec![vec![]];
+    for sec in sections {
+        let n = cols.len();
+        let cur = &mut cols[n - 1];
+        if !cur.is_empty() && cur.len() + sec.len() > target && n < ncols {
+            cols.push(sec);
+        } else {
+            cur.extend(sec);
+        }
+    }
+    let tallest = cols.iter().map(Vec::len).max().unwrap_or(0) as u16;
+    let max = tallest.saturating_sub(inner.height);
+    app.help_max.set(max);
+    let scroll = app.help_scroll.min(max);
+    let areas = Layout::horizontal(vec![Constraint::Length(widest); cols.len()]).split(inner);
+    for (col, a) in cols.into_iter().zip(areas.iter()) {
+        f.render_widget(Paragraph::new(col).scroll((scroll, 0)), *a);
+    }
 }
 
 fn panel<'a>(title: impl Into<String>, color: Color) -> Block<'a> {
@@ -125,6 +193,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                     ("dd", "remove"),
                     ("a", if app.show_stopped { "hide stopped" } else { "show stopped" }),
                     ("tab", "services"),
+                    ("?", "keys"),
                     ("q", "quit"),
                 ],
             ),
@@ -137,6 +206,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                     ("↵/l", "set up"),
                     ("tab", "containers"),
                     ("a", if app.show_stopped { "hide stopped" } else { "show stopped" }),
+                    ("?", "keys"),
                     ("q", "quit"),
                 ],
             ),
@@ -151,6 +221,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 ("gg/G", "top/bottom"),
                 ("r", "reload"),
                 ("esc/h", "back"),
+                ("?", "keys"),
                 ("q", "quit"),
             ],
         ),
@@ -164,6 +235,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 ("e", "edit"),
                 ("tab", "reveal secrets"),
                 ("esc", "back"),
+                ("?", "keys"),
                 ("q", "quit"),
             ],
         ),
@@ -171,12 +243,12 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             FieldKind::Select(_) => (
                 "SELECT",
                 ACCENT,
-                vec![("j/k", "move"), ("1-9", "pick"), ("↵/l", "choose"), ("h/esc", "back"), ("q", "quit")],
+                vec![("j/k", "move"), ("1-9", "pick"), ("↵/l", "choose"), ("h/esc", "back"), ("?", "keys"), ("q", "quit")],
             ),
             FieldKind::Confirm => (
                 "CONFIRM",
                 ACCENT,
-                vec![("y/n", "answer"), ("h/l", "toggle"), ("↵", "confirm"), ("k/esc", "back"), ("q", "quit")],
+                vec![("y/n", "answer"), ("h/l", "toggle"), ("↵", "confirm"), ("k/esc", "back"), ("?", "keys"), ("q", "quit")],
             ),
             _ if app.mode == Mode::Insert => {
                 let mut h = vec![("↵", "next"), ("esc", "normal mode"), ("tab", "use default"), ("↑", "back"), ("^w/^u", "delete")];
@@ -192,6 +264,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                     ("x/dd/cc", "edit"),
                     ("j/↵", "next"),
                     ("k", "back"),
+                    ("?", "keys"),
                     ("q", "quit"),
                 ];
                 if app.current_field().is_secret() {

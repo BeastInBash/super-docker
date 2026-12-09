@@ -5,6 +5,7 @@ mod connect;
 mod docker;
 mod input;
 mod inspect;
+mod keys;
 mod services;
 mod ui;
 
@@ -25,7 +26,12 @@ use services::get;
 
 /// Spin up databases and dev services in Docker through an interactive TUI.
 #[derive(Parser)]
-#[command(name = "super-docker", version, about)]
+#[command(
+    name = "super-docker",
+    version,
+    about,
+    after_help = "Press ? inside the app, or run `super-docker keys`, for the keymap."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -49,6 +55,12 @@ enum Cmd {
     Ps,
     /// List the services super-docker can run
     Services,
+    /// Print the keymap cheatsheet (the same one `?` shows in the app)
+    Keys {
+        /// Print it as Markdown tables, as in the README
+        #[arg(long)]
+        markdown: bool,
+    },
 }
 
 const BOLD: &str = "\x1b[1m";
@@ -68,6 +80,14 @@ fn main() -> Result<()> {
         Some(Cmd::Services) => {
             for s in &catalogue {
                 println!("{BOLD}{:<11}{RESET} {:<11} {DIM}{}{RESET}", s.id, s.name, s.tagline);
+            }
+            return Ok(());
+        }
+        Some(Cmd::Keys { markdown }) => {
+            if markdown {
+                print!("{}", keys::markdown());
+            } else {
+                print!("{}", keys::plain(io::stdout().is_terminal()));
             }
             return Ok(());
         }

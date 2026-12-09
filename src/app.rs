@@ -79,6 +79,10 @@ pub struct App {
     pub inspect_scroll: u16,
     /// Furthest the inspect screen can scroll, as of the last draw.
     pub inspect_max: Cell<u16>,
+    /// The keymap overlay (`?`) is open.
+    pub help: bool,
+    pub help_scroll: u16,
+    pub help_max: Cell<u16>,
     /// Once the review screen has been reached, edits return straight to it.
     from_review: bool,
     /// Set while answering the compose-file questions: index of the first one in `fields`.
@@ -119,6 +123,9 @@ impl App {
             inspect: None,
             inspect_scroll: 0,
             inspect_max: Cell::new(0),
+            help: false,
+            help_scroll: 0,
+            help_max: Cell::new(0),
             from_review: false,
             export_from: None,
             pending: None,
@@ -449,6 +456,19 @@ impl App {
             }
             return;
         }
+        if self.help {
+            self.key_help(k);
+            return;
+        }
+        let typing = self.screen == Screen::Question
+            && self.mode == Mode::Insert
+            && self.current_field().is_text_like();
+        if k.code == KeyCode::Char('?') && !typing && self.remove_prompt.is_none() && !self.quit_prompt {
+            self.help = true;
+            self.help_scroll = 0;
+            self.pending = None;
+            return;
+        }
         if self.quit_prompt {
             match k.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Enter => self.outcome = Some(Outcome::Quit),
@@ -472,6 +492,26 @@ impl App {
             Screen::Review => self.key_review(k),
             Screen::Inspect => self.key_inspect(k),
         }
+    }
+
+    fn key_help(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        let s = self.help_scroll;
+        self.help_scroll = match k.code {
+            KeyCode::Char('j') | KeyCode::Down => s.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => s.saturating_sub(1),
+            KeyCode::Char('d') if ctrl => s.saturating_add(10),
+            KeyCode::Char('u') if ctrl => s.saturating_sub(10),
+            KeyCode::PageDown | KeyCode::Char(' ') => s.saturating_add(10),
+            KeyCode::PageUp => s.saturating_sub(10),
+            KeyCode::Char('G') | KeyCode::End => u16::MAX,
+            KeyCode::Char('g') | KeyCode::Home => 0,
+            _ => {
+                self.help = false;
+                0
+            }
+        }
+        .min(self.help_max.get());
     }
 
     // ------------------------------------------------------------ inspect
