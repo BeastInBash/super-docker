@@ -186,6 +186,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
                 vec![
                     ("↵", if c.running { "open" } else { "start + open" }),
                     ("i", "inspect"),
+                    ("y", "copy URL"),
                     ("s", "shell"),
                     ("L", "logs"),
                     ("S", if c.running { "stop" } else { "start" }),
@@ -215,6 +216,8 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             "INSPECT",
             OK,
             vec![
+                ("y", "copy URL"),
+                ("1-9", "copy row"),
                 ("tab/p", if app.reveal { "hide secrets" } else { "show secrets" }),
                 ("j/k", "scroll"),
                 ("^d/^u", "page"),
@@ -350,7 +353,7 @@ fn draw_services(f: &mut Frame, area: Rect, app: &App) {
         .enumerate()
         .map(|(i, s)| {
             ListItem::new(Line::from(vec![
-                Span::styled(format!("{} ", i + 1), Style::new().fg(DIM)),
+                Span::styled(format!("{:>2} ", i + 1), Style::new().fg(DIM)),
                 Span::styled("● ", Style::new().fg(s.color)),
                 Span::styled(s.name, Style::new().fg(FG).bold()),
             ]))
@@ -565,6 +568,12 @@ fn draw_inspect(f: &mut Frame, area: Rect, app: &App) {
             };
             Line::from(vec![Span::styled(format!("{:<label_w$}", i.label), Style::new().fg(color)), value])
         })
+        .enumerate()
+        .map(|(n, mut line)| {
+            let num = if n < 9 { format!("{} ", n + 1) } else { "  ".into() };
+            line.spans.insert(0, Span::styled(num, Style::new().fg(DIM)));
+            line
+        })
         .collect();
     if lines.is_empty() {
         lines.push(Line::from(Span::styled("No credentials or published ports found", Style::new().fg(DIM))));
@@ -579,10 +588,26 @@ fn draw_inspect(f: &mut Frame, area: Rect, app: &App) {
         .border_style(Style::new().fg(color))
         .title(Line::from(vec![Span::styled(" Access ", Style::new().fg(color).bold()), Span::styled("·", DIM), name]))
         .padding(Padding::new(2, 2, 1, 0));
-    if d.access.iter().any(Item::is_secret) {
-        let hint = if app.reveal { " tab hide " } else { " tab show passwords " };
-        block = block.title_bottom(Line::from(Span::styled(hint, Style::new().fg(DIM))).right_aligned());
-    }
+    let bottom_line = match &app.inspect_note {
+        Some((msg, err)) => {
+            let (icon, c) = if *err { ("✖ ", ERR) } else { ("✔ ", OK) };
+            Line::from(Span::styled(format!(" {icon}{msg} "), Style::new().fg(c).bold()))
+        }
+        None => {
+            let mut hint = String::from(" ");
+            if d.primary.is_some() {
+                hint.push_str("y copy URL · ");
+            }
+            if !d.access.is_empty() {
+                hint.push_str("1-9 copy a row ");
+            }
+            if d.access.iter().any(Item::is_secret) {
+                hint.push_str(if app.reveal { "· tab hide " } else { "· tab show passwords " });
+            }
+            Line::from(Span::styled(hint, Style::new().fg(DIM)))
+        }
+    };
+    block = block.title_bottom(bottom_line.right_aligned());
     let ov: Vec<Line> = d
         .overview
         .iter()

@@ -1,5 +1,6 @@
 mod anim;
 mod app;
+mod clipboard;
 mod compose;
 mod connect;
 mod docker;

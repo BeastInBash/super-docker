@@ -89,11 +89,23 @@ pub fn render(svc: &Service, a: &Answers, use_env: bool) -> (String, Vec<(String
             Some((v.clone(), format!("{}_{}", svc.id.to_uppercase(), f.key.to_uppercase())))
         })
         .collect();
+    // Secrets become ${VAR} wherever they appear, also inside a longer value
+    // (NEO4J_AUTH=neo4j/<password>); a literal $ must be doubled in compose files.
     let value = |v: &str| -> String {
-        if use_env && let Some((_, var)) = secrets.iter().find(|(s, _)| s == v) {
-            return format!("${{{var}}}");
+        let mut out = String::new();
+        let mut rest = v;
+        while use_env
+            && let Some((at, secret, var)) = secrets
+                .iter()
+                .filter_map(|(s, var)| rest.find(s.as_str()).map(|at| (at, s, var)))
+                .min_by_key(|(at, s, _)| (*at, std::cmp::Reverse(s.len())))
+        {
+            out.push_str(&rest[..at].replace('$', "$$"));
+            out.push_str(&format!("${{{var}}}"));
+            rest = &rest[at + secret.len()..];
         }
-        v.replace('$', "$$") // a literal $ must be doubled in compose files
+        out.push_str(&rest.replace('$', "$$"));
+        out
     };
 
     let name = get(a, "name");
@@ -238,6 +250,23 @@ mod tests {
         assert!(y.contains("- \"pg-data:/var/lib/postgresql/data\""));
         assert!(y.contains("volumes:\n  pg-data:\n    name: \"pg-data\""));
         assert_eq!(env, vec![("POSTGRES_PASSWORD".to_string(), "s3cret".to_string())]);
+    }
+
+    #[test]
+    fn secret_inside_a_longer_value_goes_to_env() {
+        let a = answers(&[
+            ("name", "graph"),
+            ("version", "5.26"),
+            ("port", "7687"),
+            ("ui_port", "7474"),
+            ("password", "s3cret$pw"),
+            ("persist", "no"),
+            ("restart", "no"),
+        ]);
+        let (y, env) = render(&svc("neo4j"), &a, true);
+        assert!(y.contains("NEO4J_AUTH: \"neo4j/${NEO4J_PASSWORD}\""), "{y}");
+        assert!(!y.contains("s3cret"));
+        assert_eq!(env, vec![("NEO4J_PASSWORD".to_string(), "s3cret$pw".to_string())]);
     }
 
     #[test]

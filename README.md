@@ -24,6 +24,12 @@ drop you straight into the database's own shell.
 | Redis      | `redis`     | password on/off, AOF persistence                       |
 | RabbitMQ   | `rabbitmq`  | AMQP + management ports, user, password                |
 | Memcached  | `memcached` | memory limit, max connections                          |
+| Valkey     | `valkey/valkey` | password on/off, AOF persistence (a Redis fork)    |
+| Kafka      | `apache/kafka` | default partitions, topic auto-creation (KRaft, no ZooKeeper) |
+| ClickHouse | `clickhouse` | HTTP + native ports, user, password, database         |
+| Neo4j      | `neo4j`     | Bolt + browser ports, password for `neo4j`             |
+| Qdrant     | `qdrant/qdrant` | REST + gRPC ports, optional API key                |
+| Mailpit    | `axllent/mailpit` | SMTP + web inbox ports, messages to keep         |
 
 Every service also asks for the container name, image tag (or any custom tag), host port(s),
 a named volume for persistent data (where relevant) and a restart policy.
@@ -100,7 +106,8 @@ On a container:
 
 | Key   | Does                                                                     |
 |-------|--------------------------------------------------------------------------|
-| `↵`   | Open it: the database's client, logged in, for Postgres, MySQL, MariaDB, MongoDB and Redis; bash (or sh) for anything else. A stopped container is started first. |
+| `↵`   | Open it: the database's client, logged in, for Postgres, MySQL, MariaDB, MongoDB, Redis, Valkey, ClickHouse and Neo4j; bash (or sh) for anything else. A stopped container is started first. |
+| `y`   | Copy its connection URL to the clipboard                                 |
 | `i`   | Inspect: login details, ports, networks, mounts, environment and labels (see below) |
 | `s`   | Open a shell (bash, or sh when the image has no bash)                    |
 | `L`   | Follow its logs; `q` or `Esc` goes back                                  |
@@ -108,7 +115,7 @@ On a container:
 | `R`   | Restart                                                                  |
 | `dd`  | Remove (asks first; named volumes are kept)                              |
 
-Databases are recognised by super-docker's label or by their official image (`postgres:16`,
+Services are recognised by super-docker's label or by their image (`postgres:16`, `qdrant/qdrant`,
 `redis`…), and their credentials are read from the container's settings, so containers you
 started by hand open logged in too. Leaving the shell brings you back to the dashboard.
 
@@ -131,6 +138,12 @@ actually need, so you don't have to dig through hundreds of lines of JSON:
   and where it's published (or "not published"), each network with its IP and gateway, each
   volume or bind mount with where it's mounted and whether it's read-write, then every
   environment variable and label.
+
+To copy something, press `y` for the connection URL, or the number shown next to any row of
+the Access panel (`1` for the first, and so on). The real value is copied even while it's
+hidden on screen. `y` on the dashboard copies a container's URL without opening Inspect.
+Copying uses `wl-copy`, `xclip`, `xsel`, `pbcopy` or `clip` when available, and otherwise asks
+the terminal to do it (OSC 52, which also works over SSH in most modern terminals).
 
 Passwords and other secrets are hidden by default, including inside the URL, the command and
 the environment table. `Tab` (or `p`) shows them and hides them again; they're hidden again
@@ -207,6 +220,7 @@ to confirm, and `Esc` or `q` to skip.
 |-----|--------|
 | `Enter` | open its client, logged in (starts it first) |
 | `i` | inspect: login, ports, networks, mounts, env |
+| `y` | copy its connection URL |
 | `s` | open a shell (bash or sh) |
 | `L` | follow its logs |
 | `S` | stop / start |
@@ -217,6 +231,8 @@ to confirm, and `Esc` or `q` to skip.
 
 | Key | Action |
 |-----|--------|
+| `y` | copy the connection URL |
+| `1-9` | copy that row of Access (passwords too) |
 | `Tab` `p` | show / hide passwords and secrets |
 | `j k` `↓ ↑` | scroll |
 | `Ctrl-d` `Ctrl-u` | page down / up |
@@ -305,6 +321,7 @@ src/
   inspect.rs   docker inspect, summarised for the inspect screen
   keys.rs      the keymap cheatsheet (the ? overlay, `super-docker keys`, this README)
   anim.rs      the details panel's per-service animations
+  clipboard.rs copying to the clipboard (system tool or OSC 52)
 ```
 
 `cargo test -- --include-ignored` also checks every service's compose file with

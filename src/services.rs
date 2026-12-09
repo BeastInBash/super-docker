@@ -331,7 +331,21 @@ fn validate_not_root(v: &str, a: &Answers) -> Result<(), String> {
 // ------------------------------------------------------------------ catalogue
 
 pub fn all() -> Vec<Service> {
-    vec![postgres(), mysql(), mariadb(), mongodb(), redis(), rabbitmq(), memcached()]
+    vec![
+        postgres(),
+        mysql(),
+        mariadb(),
+        mongodb(),
+        redis(),
+        rabbitmq(),
+        memcached(),
+        valkey(),
+        kafka(),
+        clickhouse(),
+        neo4j(),
+        qdrant(),
+        mailpit(),
+    ]
 }
 
 fn none_args(_: &Answers) -> Vec<(String, String)> {
@@ -590,42 +604,11 @@ fn redis() -> Service {
         versions: &["8", "7.4", "7.2", "8-alpine", "latest"],
         ports: &[PortSpec { key: "port", label: "Host port", container: 6379 }],
         data_dir: Some(|_| "/data".into()),
-        fields: || {
-            vec![
-                Field::confirm("auth", "Require a password?", "Sets `requirepass` so clients must AUTH.", false),
-                Field::password("password", "Password", "Password clients must send. Press Enter to keep the generated one.")
-                    .when(|a| is_yes(a, "auth")),
-                Field::confirm(
-                    "aof",
-                    "Enable AOF persistence?",
-                    "Append-only file: logs every write so data survives restarts.",
-                    false,
-                ),
-            ]
-        },
+        fields: redis_like_fields,
         env: |_| vec![],
         docker_args: none_args,
-        args: |a| {
-            let mut cmd = vec![];
-            if is_yes(a, "auth") {
-                cmd.extend(["--requirepass".to_string(), get(a, "password").to_string()]);
-            }
-            if is_yes(a, "aof") {
-                cmd.extend(["--appendonly".to_string(), "yes".to_string()]);
-            }
-            if !cmd.is_empty() {
-                cmd.insert(0, "redis-server".into());
-            }
-            cmd
-        },
-        connection: |a| {
-            let url = if is_yes(a, "auth") {
-                format!("redis://:{}@localhost:{}", enc(get(a, "password")), get(a, "port"))
-            } else {
-                format!("redis://localhost:{}", get(a, "port"))
-            };
-            vec![("URL", url)]
-        },
+        args: |a| redis_like_args(a, "redis-server"),
+        connection: redis_like_connection,
         shell: |a| {
             let ask = if is_yes(a, "auth") { " --askpass" } else { "" };
             format!("docker exec -it {} redis-cli{ask}", get(a, "name"))
@@ -640,6 +623,38 @@ fn redis() -> Service {
             }
         }),
     }
+}
+
+fn redis_like_fields() -> Vec<Field> {
+    vec![
+        Field::confirm("auth", "Require a password?", "Sets `requirepass` so clients must AUTH.", false),
+        Field::password("password", "Password", "Password clients must send. Press Enter to keep the generated one.")
+            .when(|a| is_yes(a, "auth")),
+        Field::confirm("aof", "Enable AOF persistence?", "Append-only file: logs every write so data survives restarts.", false),
+    ]
+}
+
+fn redis_like_args(a: &Answers, server: &str) -> Vec<String> {
+    let mut cmd = vec![];
+    if is_yes(a, "auth") {
+        cmd.extend(["--requirepass".to_string(), get(a, "password").to_string()]);
+    }
+    if is_yes(a, "aof") {
+        cmd.extend(["--appendonly".to_string(), "yes".to_string()]);
+    }
+    if !cmd.is_empty() {
+        cmd.insert(0, server.into());
+    }
+    cmd
+}
+
+fn redis_like_connection(a: &Answers) -> Vec<(&'static str, String)> {
+    let url = if is_yes(a, "auth") {
+        format!("redis://:{}@localhost:{}", enc(get(a, "password")), get(a, "port"))
+    } else {
+        format!("redis://localhost:{}", get(a, "port"))
+    };
+    vec![("URL", url)]
 }
 
 fn rabbitmq() -> Service {
@@ -720,6 +735,307 @@ fn memcached() -> Service {
     }
 }
 
+fn valkey() -> Service {
+    Service {
+        id: "valkey",
+        aliases: &[],
+        name: "Valkey",
+        tagline: "Open-source Redis fork from the Linux Foundation; speaks the Redis protocol.",
+        image: "valkey/valkey",
+        color: Color::Rgb(110, 140, 255),
+        versions: &["9.2", "9.1", "8.1", "9-alpine", "8-alpine", "latest"],
+        ports: &[PortSpec { key: "port", label: "Host port", container: 6379 }],
+        data_dir: Some(|_| "/data".into()),
+        fields: redis_like_fields,
+        env: |_| vec![],
+        docker_args: none_args,
+        args: |a| redis_like_args(a, "valkey-server"),
+        connection: redis_like_connection,
+        shell: |a| {
+            let ask = if is_yes(a, "auth") { " --askpass" } else { "" };
+            format!("docker exec -it {} valkey-cli{ask}", get(a, "name"))
+        },
+        client: Some(|a| {
+            let env = if is_yes(a, "auth") {
+                vec![("VALKEYCLI_AUTH", get(a, "password").to_string()), ("REDISCLI_AUTH", get(a, "password").to_string())]
+            } else {
+                vec![]
+            };
+            Client {
+                name: "valkey-cli",
+                env,
+                cmd: vec!["valkey-cli".into()],
+                ready: sh("valkey-cli ping | grep -q PONG"),
+            }
+        }),
+    }
+}
+
+fn kafka() -> Service {
+    Service {
+        id: "kafka",
+        aliases: &["apache-kafka"],
+        name: "Kafka",
+        tagline: "Apache Kafka event streaming, single node in KRaft mode (no ZooKeeper).",
+        image: "apache/kafka",
+        color: Color::Rgb(200, 200, 210),
+        versions: &["4.4.0", "4.3.2", "4.2.2", "3.9.2", "latest"],
+        ports: &[PortSpec { key: "port", label: "Host port", container: 9092 }],
+        data_dir: Some(|_| "/var/lib/kafka/data".into()),
+        fields: || {
+            vec![
+                Field::number("partitions", "Default partitions", "Partitions for topics created automatically (num.partitions).", 1),
+                Field::confirm(
+                    "auto_create",
+                    "Create topics automatically?",
+                    "Let producers and consumers create topics just by using them.",
+                    true,
+                ),
+            ]
+        },
+        // Two listeners: HOST for your machine (localhost:<port>), INTERNAL for
+        // tools in the container and other containers (<name>:19092).
+        env: |a| {
+            let name = get(a, "name");
+            let mut env: Vec<(String, String)> = [
+                ("KAFKA_NODE_ID", "1".to_string()),
+                ("KAFKA_PROCESS_ROLES", "broker,controller".into()),
+                ("KAFKA_LISTENERS", "HOST://:9092,INTERNAL://:19092,CONTROLLER://:9093".into()),
+                ("KAFKA_ADVERTISED_LISTENERS", format!("HOST://localhost:{},INTERNAL://{name}:19092", get(a, "port"))),
+                ("KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", "HOST:PLAINTEXT,INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT".into()),
+                ("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER".into()),
+                ("KAFKA_INTER_BROKER_LISTENER_NAME", "INTERNAL".into()),
+                ("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093".into()),
+                ("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1".into()),
+                ("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", "1".into()),
+                ("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "1".into()),
+                ("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0".into()),
+                ("KAFKA_NUM_PARTITIONS", get(a, "partitions").into()),
+                ("KAFKA_AUTO_CREATE_TOPICS_ENABLE", if is_yes(a, "auto_create") { "true" } else { "false" }.into()),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+            if is_yes(a, "persist") {
+                env.push(("KAFKA_LOG_DIRS".into(), "/var/lib/kafka/data".into()));
+            }
+            env
+        },
+        docker_args: |a| vec![("--hostname".into(), get(a, "name").into())],
+        args: no_cmd,
+        connection: |a| {
+            vec![
+                ("Bootstrap", format!("localhost:{}", get(a, "port"))),
+                ("From containers", format!("{}:19092", get(a, "name"))),
+            ]
+        },
+        shell: |a| {
+            format!("docker exec -it {} /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list", get(a, "name"))
+        },
+        client: None,
+    }
+}
+
+fn clickhouse() -> Service {
+    Service {
+        id: "clickhouse",
+        aliases: &["ch"],
+        name: "ClickHouse",
+        tagline: "Column-oriented database for fast analytics over large data.",
+        image: "clickhouse",
+        color: Color::Rgb(250, 220, 70),
+        versions: &["lts", "26.11", "26.10", "26.9", "latest"],
+        ports: &[
+            PortSpec { key: "port", label: "HTTP host port", container: 8123 },
+            PortSpec { key: "native_port", label: "Native protocol host port", container: 9000 },
+        ],
+        data_dir: Some(|_| "/var/lib/clickhouse".into()),
+        fields: || {
+            vec![
+                Field::text("user", "Username", "User created on first start (CLICKHOUSE_USER).")
+                    .default("default")
+                    .validate(validate_identifier),
+                Field::password("password", "Password", "CLICKHOUSE_PASSWORD. Press Enter to keep the generated one."),
+                Field::text("db", "Database name", "Database created on first start (CLICKHOUSE_DB).")
+                    .default("default")
+                    .validate(validate_identifier),
+            ]
+        },
+        env: |a| {
+            vec![
+                ("CLICKHOUSE_USER".into(), get(a, "user").into()),
+                ("CLICKHOUSE_PASSWORD".into(), get(a, "password").into()),
+                ("CLICKHOUSE_DB".into(), get(a, "db").into()),
+                ("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT".into(), "1".into()),
+            ]
+        },
+        docker_args: none_args,
+        args: no_cmd,
+        connection: |a| {
+            vec![
+                (
+                    "HTTP URL",
+                    format!(
+                        "http://{}:{}@localhost:{}/?database={}",
+                        enc(get(a, "user")),
+                        enc(get(a, "password")),
+                        get(a, "port"),
+                        enc(get(a, "db"))
+                    ),
+                ),
+                (
+                    "Native URL",
+                    format!(
+                        "clickhouse://{}:{}@localhost:{}/{}",
+                        enc(get(a, "user")),
+                        enc(get(a, "password")),
+                        get(a, "native_port"),
+                        enc(get(a, "db"))
+                    ),
+                ),
+                ("Web UI", format!("http://localhost:{}/play", get(a, "port"))),
+            ]
+        },
+        shell: |a| format!("docker exec -it {} clickhouse-client --user {} --ask-password", get(a, "name"), get(a, "user")),
+        // The first-start setup server only listens on localhost, so readiness is
+        // checked on the container's own address.
+        client: Some(|a| Client {
+            name: "clickhouse-client",
+            env: vec![
+                ("CLICKHOUSE_USER", get(a, "user").to_string()),
+                ("CLICKHOUSE_PASSWORD", get(a, "password").to_string()),
+            ],
+            cmd: vec!["clickhouse-client".into(), "--database".into(), get(a, "db").into()],
+            ready: sh(r#"clickhouse-client --host "$(hostname -i | cut -d' ' -f1)" -q 'SELECT 1' >/dev/null"#),
+        }),
+    }
+}
+
+fn neo4j() -> Service {
+    Service {
+        id: "neo4j",
+        aliases: &["graph"],
+        name: "Neo4j",
+        tagline: "Graph database queried with Cypher (Community edition).",
+        image: "neo4j",
+        color: Color::Rgb(70, 160, 220),
+        versions: &["2026.10", "5.26", "latest"],
+        ports: &[
+            PortSpec { key: "port", label: "Bolt host port", container: 7687 },
+            PortSpec { key: "ui_port", label: "Browser UI host port", container: 7474 },
+        ],
+        data_dir: Some(|_| "/data".into()),
+        fields: || {
+            vec![
+                Field::password(
+                    "password",
+                    "Password for user neo4j",
+                    "At least 8 characters (NEO4J_AUTH). Press Enter to keep the generated one.",
+                )
+                .validate(|v, _| {
+                    if v.chars().count() >= 8 { Ok(()) } else { Err("Neo4j needs a password of at least 8 characters".into()) }
+                }),
+            ]
+        },
+        env: |a| vec![("NEO4J_AUTH".into(), format!("neo4j/{}", get(a, "password")))],
+        docker_args: none_args,
+        args: no_cmd,
+        connection: |a| {
+            vec![
+                ("Bolt URL", format!("bolt://neo4j:{}@localhost:{}", enc(get(a, "password")), get(a, "port"))),
+                ("Browser", format!("http://localhost:{}", get(a, "ui_port"))),
+            ]
+        },
+        shell: |a| format!("docker exec -it {} cypher-shell -u neo4j", get(a, "name")),
+        client: Some(|a| Client {
+            name: "cypher-shell",
+            env: vec![("NEO4J_USERNAME", "neo4j".into()), ("NEO4J_PASSWORD", get(a, "password").to_string())],
+            cmd: vec!["cypher-shell".into()],
+            ready: sh("cypher-shell 'RETURN 1' >/dev/null 2>&1"),
+        }),
+    }
+}
+
+fn qdrant() -> Service {
+    Service {
+        id: "qdrant",
+        aliases: &["vector"],
+        name: "Qdrant",
+        tagline: "Vector database for similarity search and RAG.",
+        image: "qdrant/qdrant",
+        color: Color::Rgb(220, 60, 110),
+        versions: &["v1.20", "v1", "latest"],
+        ports: &[
+            PortSpec { key: "port", label: "REST host port", container: 6333 },
+            PortSpec { key: "grpc_port", label: "gRPC host port", container: 6334 },
+        ],
+        data_dir: Some(|_| "/qdrant/storage".into()),
+        fields: || {
+            vec![
+                Field::confirm("auth", "Require an API key?", "Clients must send the key in the `api-key` header.", false),
+                Field::password("password", "API key", "QDRANT__SERVICE__API_KEY. Press Enter to keep the generated one.")
+                    .when(|a| is_yes(a, "auth")),
+            ]
+        },
+        env: |a| {
+            if is_yes(a, "auth") { vec![("QDRANT__SERVICE__API_KEY".into(), get(a, "password").into())] } else { vec![] }
+        },
+        docker_args: none_args,
+        args: no_cmd,
+        connection: |a| {
+            vec![
+                ("REST URL", format!("http://localhost:{}", get(a, "port"))),
+                ("gRPC", format!("localhost:{}", get(a, "grpc_port"))),
+                ("Dashboard", format!("http://localhost:{}/dashboard", get(a, "port"))),
+            ]
+        },
+        shell: |a| format!("docker exec -it {} bash", get(a, "name")),
+        client: None,
+    }
+}
+
+fn mailpit() -> Service {
+    Service {
+        id: "mailpit",
+        aliases: &["mail", "smtp"],
+        name: "Mailpit",
+        tagline: "Catches the email your app sends, with a web inbox to read it.",
+        image: "axllent/mailpit",
+        color: Color::Rgb(60, 190, 200),
+        versions: &["v1.34", "v1", "latest"],
+        ports: &[
+            PortSpec { key: "port", label: "SMTP host port", container: 1025 },
+            PortSpec { key: "ui_port", label: "Web UI host port", container: 8025 },
+        ],
+        data_dir: Some(|_| "/data".into()),
+        fields: || {
+            vec![Field::number(
+                "max_messages",
+                "Messages to keep",
+                "Older messages are deleted past this many (MP_MAX_MESSAGES).",
+                500,
+            )]
+        },
+        env: |a| {
+            let mut env = vec![("MP_MAX_MESSAGES".to_string(), get(a, "max_messages").to_string())];
+            if is_yes(a, "persist") {
+                env.push(("MP_DATABASE".into(), "/data/mailpit.db".into()));
+            }
+            env
+        },
+        docker_args: none_args,
+        args: no_cmd,
+        connection: |a| {
+            vec![
+                ("SMTP (no auth)", format!("localhost:{}", get(a, "port"))),
+                ("Inbox", format!("http://localhost:{}", get(a, "ui_port"))),
+            ]
+        },
+        shell: |a| format!("docker exec -it {} sh", get(a, "name")),
+        client: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -738,7 +1054,7 @@ mod tests {
     #[test]
     fn databases_offer_a_client_without_passwords_on_the_command_line() {
         for svc in all() {
-            let is_db = ["postgres", "mysql", "mariadb", "mongodb", "redis"].contains(&svc.id);
+            let is_db = ["postgres", "mysql", "mariadb", "mongodb", "redis", "valkey", "clickhouse", "neo4j"].contains(&svc.id);
             let Some(client) = svc.client.map(|f| f(&answers(&svc))) else {
                 assert!(!is_db, "{} should offer a client", svc.id);
                 continue;

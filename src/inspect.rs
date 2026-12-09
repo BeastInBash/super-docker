@@ -61,6 +61,9 @@ pub struct Detail {
     pub mounts: Vec<[String; 4]>,
     pub env: Vec<Item>,
     pub labels: Vec<(String, String)>,
+    /// Index in `access` of what `y` copies: the connection URL, else the first
+    /// published address.
+    pub primary: Option<usize>,
 }
 
 /// One `kind\tfield…` line per fact, so no JSON parser is needed.
@@ -151,6 +154,7 @@ fn parse(name: &str, raw: &str, svc: Option<&Service>) -> Detail {
 
     // Access: what you need to connect.
     let mut access = vec![];
+    let mut primary = None;
     let mut secrets: Vec<String> = vec![];
     match svc {
         Some(s) => {
@@ -170,6 +174,7 @@ fn parse(name: &str, raw: &str, svc: Option<&Service>) -> Detail {
             }
             if s.ports.iter().all(|p| host_port(p.container).is_some()) {
                 for (label, url) in (s.connection)(&a) {
+                    primary = primary.or(Some(access.len()));
                     let hide = secrets.iter().flat_map(|p| [crate::services::enc(p), p.clone()]).collect();
                     access.push(Item { label: label.into(), value: url, hide });
                 }
@@ -186,6 +191,7 @@ fn parse(name: &str, raw: &str, svc: Option<&Service>) -> Detail {
             }
             for (inner, host) in &ports {
                 if host != "not published" {
+                    primary = primary.or(Some(access.len()));
                     access.push(Item::plain(format!("Port {inner}"), host.clone()));
                 }
             }
@@ -269,7 +275,7 @@ fn parse(name: &str, raw: &str, svc: Option<&Service>) -> Detail {
         })
         .collect();
 
-    Detail { name: name.to_string(), access, overview, ports, networks, mounts, env, labels }
+    Detail { name: name.to_string(), access, overview, ports, networks, mounts, env, labels, primary }
 }
 
 /// Credentials for a service super-docker knows, from its rebuilt answers.
@@ -298,8 +304,19 @@ fn service_access(s: &Service, a: &Answers) -> Vec<Item> {
             put(Item::secret("Password", get(a, "password")));
             put(Item::plain("Auth DB", "admin"));
         }
-        "redis" if is_yes(a, "auth") => put(Item::secret("Password", get(a, "password"))),
-        "mongodb" | "redis" => put(Item::plain("Auth", "off (no password)")),
+        "redis" | "valkey" if is_yes(a, "auth") => put(Item::secret("Password", get(a, "password"))),
+        "qdrant" if is_yes(a, "auth") => put(Item::secret("API key", get(a, "password"))),
+        "mongodb" | "redis" | "valkey" | "qdrant" => put(Item::plain("Auth", "off (no password)")),
+        "clickhouse" => {
+            put(Item::plain("Username", get(a, "user")));
+            put(Item::secret("Password", get(a, "password")));
+            put(Item::plain("Database", get(a, "db")));
+        }
+        "neo4j" => {
+            put(Item::plain("Username", "neo4j"));
+            put(Item::secret("Password", get(a, "password")));
+        }
+        "mailpit" | "kafka" => put(Item::plain("Auth", "none")),
         "rabbitmq" => {
             put(Item::plain("Username", get(a, "user")));
             put(Item::secret("Password", get(a, "password")));
@@ -373,6 +390,7 @@ mount\tvolume\tpgdata\t/var/lib/postgresql\ttrue\n";
         assert_eq!(get("Password").shown(true), "s3cr3t!");
         assert_eq!(get("Host").value, "localhost:5433");
         assert_eq!(get("Database").value, "shop");
+        assert_eq!(d.access[d.primary.unwrap()].label, "URL");
         let url = get("URL");
         assert_eq!(url.shown(true), "postgresql://app:s3cr3t%21@localhost:5433/shop");
         assert!(!url.shown(false).contains("s3cr3t"));

@@ -26,6 +26,7 @@ pub const SECTIONS: &[Section] = &[
         keys: &[
             ("Enter", "open its client, logged in (starts it first)"),
             ("i", "inspect: login, ports, networks, mounts, env"),
+            ("y", "copy its connection URL"),
             ("s", "open a shell (bash or sh)"),
             ("L", "follow its logs"),
             ("S", "stop / start"),
@@ -36,6 +37,8 @@ pub const SECTIONS: &[Section] = &[
     Section {
         title: "Inspect",
         keys: &[
+            ("y", "copy the connection URL"),
+            ("1-9", "copy that row of Access (passwords too)"),
             ("Tab  p", "show / hide passwords and secrets"),
             ("j k  ↓ ↑", "scroll"),
             ("Ctrl-d  Ctrl-u", "page down / up"),

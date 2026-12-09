@@ -170,12 +170,13 @@ pub fn service_of<'a>(c: &Container, services: &'a [Service]) -> Option<&'a Serv
     if let Some(s) = services.iter().find(|s| s.id == c.service) {
         return Some(s);
     }
-    let last = c.image.rsplit('/').next().unwrap_or(&c.image);
-    let repo = last.split(['@', ':']).next().unwrap_or(last);
-    let official = !c.image.contains('/')
-        || c.image.starts_with("library/")
-        || c.image.starts_with("docker.io/library/");
-    services.iter().find(|s| official && s.image == repo)
+    // Drop the tag or digest, then Docker Hub's implied prefixes, and compare
+    // the whole repository path: `qdrant/qdrant` matches, `myorg/postgres` doesn't.
+    let (path, last) = c.image.rsplit_once('/').unwrap_or(("", &c.image));
+    let last = last.split(['@', ':']).next().unwrap_or(last);
+    let repo = if path.is_empty() { last.to_string() } else { format!("{path}/{last}") };
+    let repo = repo.trim_start_matches("docker.io/").trim_start_matches("library/");
+    services.iter().find(|s| s.image == repo)
 }
 
 /// Rebuild the answers a client needs (user, password, database…) from what
@@ -228,6 +229,22 @@ pub fn answers_for(container: &str, service_id: &str, env: &[(&str, &str)], cmd:
             set("user", var(&["MARIADB_USER", "MYSQL_USER"]));
             set("user_password", var(&["MARIADB_PASSWORD", "MYSQL_PASSWORD"]));
         }
+        "clickhouse" => {
+            let user = var(&["CLICKHOUSE_USER"]);
+            let db = var(&["CLICKHOUSE_DB"]);
+            set("user", if user.is_empty() { "default".into() } else { user });
+            set("password", var(&["CLICKHOUSE_PASSWORD"]));
+            set("db", if db.is_empty() { "default".into() } else { db });
+        }
+        "neo4j" => {
+            let auth = var(&["NEO4J_AUTH"]);
+            set("password", auth.split_once('/').map(|(_, p)| p.to_string()).unwrap_or_default());
+        }
+        "qdrant" => {
+            let key = var(&["QDRANT__SERVICE__API_KEY"]);
+            set("auth", if key.is_empty() { "no" } else { "yes" }.into());
+            set("password", key);
+        }
         "rabbitmq" => {
             let user = var(&["RABBITMQ_DEFAULT_USER"]);
             let pass = var(&["RABBITMQ_DEFAULT_PASS"]);
@@ -240,7 +257,7 @@ pub fn answers_for(container: &str, service_id: &str, env: &[(&str, &str)], cmd:
             set("user", user);
             set("password", var(&["MONGO_INITDB_ROOT_PASSWORD"]));
         }
-        "redis" => {
+        "redis" | "valkey" => {
             let pw = cmd.windows(2).find(|w| w[0] == "--requirepass").map(|w| w[1].to_string()).unwrap_or_default();
             set("auth", if pw.is_empty() { "no" } else { "yes" }.into());
             set("password", pw);
@@ -346,6 +363,10 @@ mod tests {
         assert_eq!(id(&container("myorg/postgres:16", "")), None);
         assert_eq!(id(&container("custom-image", "mariadb")), Some("mariadb"));
         assert_eq!(id(&container("nginx", "")), None);
+        assert_eq!(id(&container("qdrant/qdrant:v1.20", "")), Some("qdrant"));
+        assert_eq!(id(&container("docker.io/valkey/valkey:9.2", "")), Some("valkey"));
+        assert_eq!(id(&container("apache/kafka@sha256:abc", "")), Some("kafka"));
+        assert_eq!(id(&container("clickhouse:lts", "")), Some("clickhouse"));
     }
 
     #[test]

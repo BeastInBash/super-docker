@@ -79,6 +79,8 @@ pub struct App {
     pub inspect_scroll: u16,
     /// Furthest the inspect screen can scroll, as of the last draw.
     pub inspect_max: Cell<u16>,
+    /// Result of the last copy on the inspect screen: (message, is_error).
+    pub inspect_note: Option<(String, bool)>,
     /// The keymap overlay (`?`) is open.
     pub help: bool,
     pub help_scroll: u16,
@@ -123,6 +125,7 @@ impl App {
             inspect: None,
             inspect_scroll: 0,
             inspect_max: Cell::new(0),
+            inspect_note: None,
             help: false,
             help_scroll: 0,
             help_max: Cell::new(0),
@@ -535,8 +538,53 @@ impl App {
         self.containers.iter().find(|c| &c.name == name)
     }
 
+    /// Copy row `i` of the Access panel (its real value, even when hidden).
+    fn copy_access(&mut self, i: Option<usize>) {
+        let Some(item) = i.and_then(|i| self.inspect.as_ref()?.access.get(i)) else {
+            let msg = match i {
+                Some(n) => format!("There is no row {}", n + 1),
+                None => "Nothing to copy: no port is published".into(),
+            };
+            self.inspect_note = Some((msg, true));
+            return;
+        };
+        let label = item.label.clone();
+        self.inspect_note = Some(match crate::clipboard::copy(&item.value) {
+            Ok(how) => (format!("Copied {label}{}", via(how)), false),
+            Err(e) => (e, true),
+        });
+    }
+
+    /// `y` on the dashboard: copy the container's connection URL without opening inspect.
+    fn copy_url(&mut self, c: &Container) {
+        let svc = docker::service_of(c, &self.services);
+        self.status = Some(match inspect::load(c, svc) {
+            Ok(d) => match d.primary.map(|i| &d.access[i]) {
+                Some(item) => match crate::clipboard::copy(&item.value) {
+                    Ok(how) => (format!("Copied {} of {}{}", item.label, c.name, via(how)), false),
+                    Err(e) => (e, true),
+                },
+                None => (format!("{} publishes no port to copy", c.name), true),
+            },
+            Err(e) => (e, true),
+        });
+    }
+
     fn key_inspect(&mut self, k: KeyEvent) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        self.inspect_note = None;
+        match k.code {
+            KeyCode::Char('y') => {
+                let primary = self.inspect.as_ref().and_then(|d| d.primary);
+                self.copy_access(primary);
+                return;
+            }
+            KeyCode::Char(c @ '1'..='9') => {
+                self.copy_access(Some(c as usize - '1' as usize));
+                return;
+            }
+            _ => {}
+        }
         let max = self.inspect_max.get();
         let page = 10;
         if self.pending.take() == Some('g') && k.code == KeyCode::Char('g') {
@@ -684,6 +732,7 @@ impl App {
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => self.outcome = Some(Outcome::Attach(Attach::Connect(c))),
             KeyCode::Char('s') => self.outcome = Some(Outcome::Attach(Attach::Shell(c))),
             KeyCode::Char('i') => self.open_inspect(&c),
+            KeyCode::Char('y') => self.copy_url(&c),
             KeyCode::Char('L') => self.outcome = Some(Outcome::Attach(Attach::Logs(c))),
             KeyCode::Char('S') => self.queue_job(if c.running { Job::Stop } else { Job::Start }),
             KeyCode::Char('R') => self.queue_job(Job::Restart),
@@ -888,4 +937,9 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// Copies through the terminal can't be confirmed, so say how it was sent.
+fn via(how: &str) -> &'static str {
+    if how == "terminal" { " (via the terminal)" } else { "" }
 }

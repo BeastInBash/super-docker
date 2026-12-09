@@ -26,10 +26,10 @@ pub enum Scene {
 impl Scene {
     pub fn of(service_id: Option<&str>) -> Scene {
         match service_id {
-            Some("postgres" | "mysql" | "mariadb") => Scene::Sql,
-            Some("mongodb") => Scene::Documents,
-            Some("redis") => Scene::KeyValue,
-            Some("rabbitmq") => Scene::Queue,
+            Some("postgres" | "mysql" | "mariadb" | "clickhouse") => Scene::Sql,
+            Some("mongodb" | "neo4j" | "qdrant") => Scene::Documents,
+            Some("redis" | "valkey") => Scene::KeyValue,
+            Some("rabbitmq" | "kafka" | "mailpit") => Scene::Queue,
             Some("memcached") => Scene::Cache,
             _ => Scene::Ship,
         }
